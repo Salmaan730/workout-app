@@ -60,6 +60,13 @@ function groups(workout) {
   return [...map.values()];
 }
 
+// ---- Pictures ----
+// Matched by name, so a renamed exercise keeps its picture. Anything else gets the dumbbell.
+const PICTURES = [[/pull.?up|chin.?up/i, 'pullups'], [/push.?up|press.?up/i, 'pushups'], [/squat/i, 'squats'], [/leg.?raise/i, 'leg-raises']];
+const image = (name, props) => h('img', { src: `images/${name}.webp`, alt: '', onerror: (e) => e.target.remove(), ...props });
+const thumb = (exercise) => image(PICTURES.find(([words]) => words.test(exercise))?.[1] ?? 'other', { class: 'thumb', width: 72, height: 72 });
+const hero = (name, width, height) => image(name, { class: 'hero', width, height });
+
 // ---- Data ----
 // The screens read this copy on the phone, so they work offline. sync() sends what is new and gets the latest.
 const STORE = 'workout-data';
@@ -147,7 +154,7 @@ function loginScreen() {
   showNotice();
   const email = h('input', { type: 'email', autocomplete: 'username', required: true });
   const password = h('input', { type: 'password', autocomplete: 'current-password', required: true });
-  view.replaceChildren(h('h1', {}, 'Workout'), h('form', {
+  view.replaceChildren(hero('welcome', 528, 640), h('h1', {}, 'Workout'), h('form', {
     onsubmit: act(async () => {
       const { error } = await db.auth.signInWithPassword({ email: email.value.trim(), password: password.value });
       if (error) throw new Error(error.message);
@@ -162,16 +169,16 @@ function todayScreen() {
   const next = nextWorkoutDate(date, settings.workout_days);
   const nextLine = h('p', {}, next ? `Next workout: ${niceDate(next)}.` : 'Pick your workout days in Settings.');
 
-  if (workout?.status === 'done') return [h('h1', {}, 'Done'), nextLine, ...groups(workout).map((g) => planRow(g, 'actual'))];
+  if (workout?.status === 'done') return [hero('done', 880, 572), h('h1', {}, 'Done'), nextLine, ...groups(workout).map((g) => planRow(g, 'actual'))];
   if (workout?.status === 'started') return logScreen(workout);
-  if (!settings.workout_days.includes(isoDay(date))) return [h('h1', {}, 'No workout today'), nextLine];
+  if (!settings.workout_days.includes(isoDay(date))) return [hero('rest', 880, 628), h('h1', {}, 'No workout today'), nextLine];
   if (!workout) return checkIn();
   const again = button('Change energy', async () => view.replaceChildren(...checkIn(workout)), { class: 'link' });
-  if (workout.status === 'rest') return [h('h1', {}, 'Rest day'), h('p', {}, workout.reason), nextLine, again];
+  if (workout.status === 'rest') return [hero('rest', 880, 628), h('h1', {}, 'Rest day'), h('p', {}, workout.reason), nextLine, again];
   return planScreen(workout, again);
 }
 
-const planRow = (sets, field) => h('div', { class: 'item plan' }, h('h2', {}, sets[0].exercise_name), h('b', {}, list(sets.map((s) => s[field]))));
+const planRow = (sets, field) => h('div', { class: 'item plan' }, thumb(sets[0].exercise_name), h('h2', {}, sets[0].exercise_name), h('b', {}, list(sets.map((s) => s[field]))));
 
 function checkIn(previous) {
   let energy = previous?.energy ?? null;
@@ -239,7 +246,7 @@ function logScreen(w) {
   const key = 'draft-' + w.workout_date; // keeps typed numbers if the phone closes the app
   const draft = JSON.parse(localStorage.getItem(key) ?? '{}');
   const inputs = new Map();
-  const rows = groups(w).map((g) => h('div', { class: 'item' }, h('h2', {}, g[0].exercise_name),
+  const rows = groups(w).map((g) => h('div', { class: 'item' }, h('div', { class: 'plan' }, thumb(g[0].exercise_name), h('h2', {}, g[0].exercise_name)),
     h('div', { class: 'sets' }, g.map((s) => {
       const id = `${s.exercise_id}-${s.set_no}`;
       const input = h('input', {
@@ -278,7 +285,7 @@ function progressScreen() {
   const sum = (n) => n.reduce((a, b) => a + b, 0);
   return [h('h1', {}, 'Progress'), h('p', { class: 'quiet' }, 'Full numbers from your first day until now.'), ...exercises.map((e) => {
     const steps = [e.start_targets, ...events.filter((p) => p.exercise_id === e.id).map((p) => p.new_targets), e.targets];
-    return h('div', { class: 'item' }, h('div', { class: 'plan' }, h('h2', {}, e.name), h('b', {}, list(e.targets))),
+    return h('div', { class: 'item' }, h('div', { class: 'plan' }, thumb(e.name), h('h2', {}, e.name), h('b', {}, list(e.targets))),
       line(steps.map(sum), `${e.name}: from ${sum(e.start_targets)} to ${sum(e.targets)} ${e.unit} in total`),
       h('p', {}, `An energy 3 day: ${list(setsFor(e.targets, 2))} now, ${list(setsFor(e.start_targets, 2))} on your first day.`));
   })];
