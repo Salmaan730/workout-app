@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { addDays, bandFor, checkAnswer, isoDay, nextWorkoutDate, painSkips, setsFor, todayIn } from '../supabase/functions/plan/rules.js';
-import { makePlan } from '../supabase/functions/plan/planner.js';
+import { buildPlan, makePlan } from '../supabase/functions/plan/planner.js';
 
 const EX = [['Pullups', [1, 1]], ['Pushups', [6, 6]], ['Squats', [12, 12]], ['Leg raises', [6, 6]]]
   .map(([name, targets], i) => ({ id: 'e' + (i + 1), name, targets, unit: 'reps' }));
@@ -102,4 +102,14 @@ test('change once, never after starting, pain still skipped', async () => {
   const sore = fakeDb();
   await makePlan(sore, { energy: 5, note: 'sore shoulder' }, null);
   assert.deepEqual(sore.saved[0].p_skipped, ['Pullups', 'Pushups']);
+});
+
+test('works from the phone copy with no database', async () => {
+  const data = { settings: { workout_days: [1, 2, 3, 4, 5, 6, 7], timezone: 'Africa/Johannesburg' }, exercises: EX,
+    workouts: [{ workout_date: addDays(today, -2), energy: 6, status: 'done', workout_sets: [{ exercise_id: 'e2', set_no: 1, planned: 6, actual: 6 }] }] };
+  const plan = await buildPlan(data, { energy: 3, note: '' }, null);
+  assert.equal(plan.workout_date, today);
+  assert.equal(plan.status, 'planned');
+  assert.equal(plan.workout_sets.length, 8);
+  assert.match(plan.reason, /Last time you did 6 in total, today is 34/);
 });

@@ -1,5 +1,5 @@
-// Builds today's plan and saves it. `db` is a Supabase client signed in as the user.
-// `askAI` is null for the page's own fallback and for rest days.
+// buildPlan makes today's plan from data already in memory, so the page can use it offline.
+// makePlan is the Edge Function's version: load, build with the AI, save.
 import { BANDS, addDays, bandFor, checkAnswer, isoDay, painSkips, setsFor, todayIn } from './rules.js';
 
 async function ok(query) {
@@ -8,7 +8,6 @@ async function ok(query) {
   return data;
 }
 
-const WORKOUT = 'id, workout_date, energy, note, adjusted, status, workout_sets(exercise_id, exercise_name, position, set_no, planned, actual)';
 const sum = (list) => list.reduce((a, b) => a + b, 0);
 
 function describe(w) {
@@ -21,18 +20,17 @@ function describe(w) {
   return { date: w.workout_date, energy: w.energy, note: w.note, status: w.status, exercises: by };
 }
 
-export async function makePlan(db, input, askAI) {
-  const settings = await ok(db.from('settings').select('workout_days, timezone').single());
-  const exercises = await ok(db.from('exercises').select('id, name, unit, targets').eq('active', true).order('position'));
+// `askAI` is null when there is no AI: offline, or a rest day.
+export async function buildPlan({ settings, exercises, workouts }, input, askAI) {
   const today = todayIn(settings.timezone);
   if (!settings.workout_days.includes(isoDay(today))) throw new Error('Today is not a workout day');
   if (!exercises.length) throw new Error('Add an exercise in Settings first');
 
-  const recent = await ok(db.from('workouts').select(WORKOUT).gte('workout_date', addDays(today, -14)).order('workout_date'));
-  const [last] = await ok(db.from('workouts').select(WORKOUT).eq('status', 'done').lt('workout_date', today)
-    .order('workout_date', { ascending: false }).limit(1));
-  const current = recent.find((w) => w.workout_date === today);
-  if (current && !['planned', 'rest'].includes(current.status)) throw new Error('locked');
+  const past = workouts.filter((w) => w.workout_date < today).sort((a, b) => (a.workout_date < b.workout_date ? -1 : 1));
+  const recent = past.filter((w) => w.workout_date >= addDays(today, -14));
+  const last = past.findLast((w) => w.status === 'done');
+  const current = workouts.find((w) => w.workout_date === today);
+  if (current && !['planned', 'rest'].includes(current.status)) throw new Error('You already started today\'s workout');
 
   let { energy, note, adjusted = null } = input;
   if (adjusted) {
@@ -58,7 +56,7 @@ export async function makePlan(db, input, askAI) {
         did_last_time: last?.workout_sets.filter((s) => s.exercise_id === e.id).sort((a, b) => a.set_no - b.set_no).map((s) => s.actual) ?? [],
       })),
       last_workout: last ? describe(last) : null,
-      last_14_days: recent.filter((w) => w.workout_date !== today).map(describe),
+      last_14_days: recent.map(describe),
     };
     if (askAI) {
       try {
@@ -83,9 +81,26 @@ export async function makePlan(db, input, askAI) {
   if (!BANDS[band].bonus || !todo.length) bonusId = null;
   else if (!todo.some((e) => e.id === bonusId)) bonusId = todo[0].id;
 
+  return {
+    workout_date: today, energy, note, reason, source: todo.length ? source : 'rest', adjusted,
+    skipped: exercises.filter((e) => skip.has(e.id)).map((e) => e.name), bonus_exercise_id: bonusId,
+    status: todo.length ? 'planned' : 'rest',
+    workout_sets: todo.flatMap((e) => setsFor(e.targets, band).map((planned, i) => ({
+      exercise_id: e.id, exercise_name: e.name, unit: e.unit, position: e.position, set_no: i + 1, planned, actual: null,
+    }))),
+  };
+}
+
+export async function makePlan(db, input, askAI) {
+  const [settings, exercises, workouts] = await Promise.all([
+    ok(db.from('settings').select('workout_days, timezone').single()),
+    ok(db.from('exercises').select('id, name, unit, targets, position').eq('active', true).order('position')),
+    ok(db.from('workouts').select('*, workout_sets(*)').order('workout_date', { ascending: false }).limit(30)),
+  ]);
+  const plan = await buildPlan({ settings, exercises, workouts }, input, askAI);
   return ok(db.rpc('save_plan', {
-    p_energy: energy, p_note: note, p_reason: reason, p_source: todo.length ? source : 'rest', p_adjusted: adjusted,
-    p_skipped: exercises.filter((e) => skip.has(e.id)).map((e) => e.name), p_bonus: bonusId,
-    p_sets: todo.flatMap((e) => setsFor(e.targets, band).map((planned, i) => ({ exercise_id: e.id, set_no: i + 1, planned }))),
+    p_energy: plan.energy, p_note: plan.note, p_reason: plan.reason, p_source: plan.source, p_adjusted: plan.adjusted,
+    p_skipped: plan.skipped, p_bonus: plan.bonus_exercise_id,
+    p_sets: plan.workout_sets.map(({ exercise_id, set_no, planned }) => ({ exercise_id, set_no, planned })),
   }));
 }

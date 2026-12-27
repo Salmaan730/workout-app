@@ -517,3 +517,21 @@ nav button[aria-current="page"] {
     animation-iteration-count: 1 !important;
   }
 }
+
+button.main + .quiet {
+  margin-top: 16px;
+}
+
+/* ==============================
+   OFFLINE NOTICE
+   ============================== */
+
+#notice {
+  max-width: 480px;
+  margin: 0 auto;
+  padding: calc(16px + env(safe-area-inset-top)) 22px 0;
+}
+
+#notice:not([hidden]) + main {
+  padding-top: 20px;
+}

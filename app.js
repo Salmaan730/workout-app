@@ -1,5 +1,5 @@
 import { bandFor, nextWorkoutDate, isoDay, setsFor, todayIn } from './supabase/functions/plan/rules.js';
-import { makePlan } from './supabase/functions/plan/planner.js';
+import { buildPlan } from './supabase/functions/plan/planner.js';
 
 // The publishable key is meant to be public. Row Level Security protects the data.
 const db = window.supabase.createClient('https://wenikctmqauntkixrgys.supabase.co', 'sb_publishable_2-wDdDYGKKtjJwuTNxLFTQ_OrBN9geu');
@@ -7,11 +7,11 @@ const db = window.supabase.createClient('https://wenikctmqauntkixrgys.supabase.c
 const view = document.getElementById('view');
 const tabs = document.getElementById('tabs');
 const message = document.getElementById('message');
+const notice = document.getElementById('notice');
 const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 let tab = 'today';
-let settings;
 let shownDate;
-let drawing = 0;
+let signedInAs = null;
 
 // ---- Small helpers ----
 function h(tag, props = {}, ...children) {
@@ -43,16 +43,13 @@ const act = (fn) => async (event) => {
   if (button) button.disabled = true;
   try { await fn(); } catch (e) {
     console.error(e);
-    say(navigator.onLine ? e.message : 'You are offline. Try again when you have signal.');
+    say(/fetch|network|load failed/i.test(e.message) ? 'No connection. Try again when you have signal.' : e.message);
   } finally { if (button) button.disabled = false; }
 };
 const button = (text, fn, props = {}) => h('button', { type: 'button', onclick: act(fn), ...props }, text);
 const niceDate = (date) => new Date(date + 'T00:00:00Z')
   .toLocaleDateString('en-ZA', { timeZone: 'UTC', weekday: 'long', day: 'numeric', month: 'long' });
 const list = (numbers) => numbers.map((n) => n ?? '–').join(' · ');
-const today = () => todayIn(settings.timezone);
-
-const WORKOUT = '*, workout_sets(*)';
 function groups(workout) {
   const map = new Map();
   for (const s of [...workout.workout_sets].sort((a, b) => a.position - b.position || a.set_no - b.set_no)) {
@@ -63,26 +60,91 @@ function groups(workout) {
   return [...map.values()];
 }
 
+// ---- Data ----
+// The screens read this copy on the phone, so they work offline. sync() sends what is new and gets the latest.
+const STORE = 'workout-data';
+const TOKEN = 'sb-wenikctmqauntkixrgys-auth-token';
+let store = JSON.parse(localStorage.getItem(STORE) ?? 'null');
+let reachable = true;
+let running = null;
+
+const keep = () => localStorage.setItem(STORE, JSON.stringify(store));
+const today = () => todayIn(store.settings.timezone); // the phone's own clock
+const newestFirst = (a, b) => (a.workout_date < b.workout_date ? 1 : -1);
+
+function putWorkout(workout) {
+  store.workouts = [{ ...workout, pending: true }, ...store.workouts.filter((w) => w.workout_date !== workout.workout_date)].sort(newestFirst);
+  keep();
+}
+
+async function sync() {
+  while (running) await running.catch(() => {});
+  running = exchange();
+  try { await running; reachable = true; } catch (e) { console.error('Not synced:', e.message); reachable = false; } finally { running = null; }
+  showNotice();
+  return reachable;
+}
+
+async function exchange() {
+  if (!navigator.onLine) throw new Error('offline');
+  const user = store.user;
+  if ((await db.auth.getSession()).data.session?.user.id !== user) throw new Error('not signed in');
+  if (!store.settings) await ok(db.rpc('ensure_setup'));
+  const ups = [];
+  for (const w of store.workouts.filter((x) => x.pending).reverse()) { // oldest first
+    const sent = JSON.stringify(w);
+    ups.push(...await ok(db.rpc('sync_workout', { p: w })));
+    const now = store?.workouts.find((x) => x.workout_date === w.workout_date);
+    if (JSON.stringify(now) === sent) { now.pending = false; keep(); } // unless it changed meanwhile
+  }
+  const [settings, exercises, workouts, events] = await Promise.all([
+    ok(db.from('settings').select('*').single()),
+    ok(db.from('exercises').select('*').eq('active', true).order('position')),
+    ok(db.from('workouts').select('*, workout_sets(*)').order('workout_date', { ascending: false }).limit(100)),
+    ok(db.from('progress_events').select('*').order('event_date')),
+  ]);
+  if (store?.user !== user) return;
+  const mine = store.workouts.filter((w) => w.pending);
+  store = { user, settings, exercises, events,
+    workouts: [...mine, ...workouts.filter((w) => !mine.some((m) => m.workout_date === w.workout_date))].sort(newestFirst) };
+  keep();
+  if (ups.length) say('New full numbers: ' + ups.map((u) => `${u.name} ${u.targets.join(' and ')}`).join(', '));
+}
+
+// Only what is visible, so a background sync never redraws the screen for nothing
+const visible = () => JSON.stringify([store.settings, store.exercises, store.events.length, store.workouts.map((w) =>
+  [w.workout_date, w.status, w.reason, w.pending && 1, groups(w).map((g) => g.map((s) => [s.planned, s.actual]))])]);
+
+async function refresh() {
+  const before = visible();
+  await sync();
+  if (!store || tabs.hidden || tab === 'settings' || visible() === before) return;
+  if (tab === 'today' && document.querySelector('.sets')) return; // busy logging
+  show(tab, false);
+}
+
+function showNotice() {
+  notice.textContent = !navigator.onLine
+    ? 'You are offline. You can still train, and it saves when you are back online. The AI needs internet to make and adapt your plans.'
+    : 'Cannot reach your data right now. You can still train, and it saves later. If this lasts for hours, your Supabase project may be paused.';
+  notice.hidden = tabs.hidden || (navigator.onLine && reachable);
+}
+
 // ---- Screens ----
-async function show(name = tab) {
+function show(name = tab, toTop = true) {
   tab = name;
-  const turn = ++drawing;
   for (const b of tabs.children) b.toggleAttribute('aria-current', false);
   tabs.querySelector(`[data-tab="${tab}"]`).setAttribute('aria-current', 'page');
-  let content;
-  try { content = await { today: todayScreen, history: historyScreen, progress: progressScreen, settings: settingsScreen }[name](); }
-  catch (e) {
-    console.error(e);
-    content = [h('h1', {}, 'Could not load'), h('p', {}, 'Check your signal and try again.'), button('Try again', () => show())];
-  }
-  if (turn !== drawing) return;
+  const content = !store.settings
+    ? [h('h1', {}, 'Could not load'), h('p', {}, 'The first time needs internet. Check your signal and try again.'), button('Try again', refresh)]
+    : { today: todayScreen, history: historyScreen, progress: progressScreen, settings: settingsScreen }[name]();
   view.replaceChildren(...content.filter(Boolean));
-  window.scrollTo(0, 0);
+  if (toTop) window.scrollTo(0, 0);
 }
 
 function loginScreen() {
   tabs.hidden = true;
-  drawing++;
+  showNotice();
   const email = h('input', { type: 'email', autocomplete: 'username', required: true });
   const password = h('input', { type: 'password', autocomplete: 'current-password', required: true });
   view.replaceChildren(h('h1', {}, 'Workout'), h('form', {
@@ -93,10 +155,10 @@ function loginScreen() {
   }, h('label', {}, 'Email', email), h('label', {}, 'Password', password), h('button', { class: 'main' }, 'Sign in')));
 }
 
-async function todayScreen() {
-  settings = await ok(db.from('settings').select('*').single());
+function todayScreen() {
+  const { settings } = store;
   const date = (shownDate = today());
-  const workout = await ok(db.from('workouts').select(WORKOUT).eq('workout_date', date).maybeSingle());
+  const workout = store.workouts.find((w) => w.workout_date === date);
   const next = nextWorkoutDate(date, settings.workout_days);
   const nextLine = h('p', {}, next ? `Next workout: ${niceDate(next)}.` : 'Pick your workout days in Settings.');
 
@@ -128,19 +190,21 @@ function checkIn(previous) {
 }
 
 async function getPlan(input) {
-  if (input.energy === 0) await makePlan(db, input, null); // rest day: no AI
-  else {
+  let planned = false;
+  if (input.energy !== 0 && navigator.onLine) { // 0 is a rest day: no AI
     say('Making your plan…');
-    const { error } = await db.functions.invoke('plan', { body: input, timeout: 20000 });
-    if (error) {
-      // The function could not help, so the page applies the same rules itself
-      console.error('Plan function:', error.message);
-      const before = await ok(db.from('workouts').select('adjusted, status').eq('workout_date', today()).maybeSingle());
-      if (!(input.adjusted && before?.adjusted)) await makePlan(db, input, null);
+    const ready = await Promise.race([sync(), new Promise((r) => setTimeout(r, 8000, false))]);
+    if (ready) {
+      const { error } = await db.functions.invoke('plan', { body: input, timeout: 20000 });
+      if (error) console.error('Plan function:', error.message);
+      else planned = await sync();
     }
     say('');
   }
-  await show('today');
+  // No internet or no answer: the same number rules, on the phone
+  if (!planned) putWorkout(await buildPlan(store, input, null));
+  show('today');
+  if (!planned) refresh();
 }
 
 function planScreen(w, again) {
@@ -159,52 +223,58 @@ function planScreen(w, again) {
     !w.adjusted && h('div', { class: 'row' },
       band > 1 && button('Easier', () => getPlan({ adjusted: 'easier' })),
       band < 4 && button('Harder', () => getPlan({ adjusted: 'harder' }))),
-    button('Start', async () => { await ok(db.rpc('start_workout', { p_workout: w.id, p_bonus: bonus })); await show('today'); }, { class: 'main' }),
+    button('Start', async () => {
+      const sets = w.workout_sets.map((s) => (bonus && s.exercise_id === w.bonus_exercise_id && s.set_no === 1 ? { ...s, planned: s.planned + 1 } : s));
+      putWorkout({ ...w, status: 'started', workout_sets: sets });
+      show('today');
+      refresh();
+    }, { class: 'main' }),
+    w.source === 'fallback' && h('p', { class: 'quiet' }, 'Made from your number rules, without the AI. ',
+      navigator.onLine && !w.adjusted && button('Ask the AI', () => getPlan({ energy: w.energy, note: w.note ?? '' }), { class: 'link' })),
     h('p', {}, again),
   ];
 }
 
 function logScreen(w) {
-  const key = 'draft-' + w.id; // keeps typed numbers if the phone closes the app
+  const key = 'draft-' + w.workout_date; // keeps typed numbers if the phone closes the app
   const draft = JSON.parse(localStorage.getItem(key) ?? '{}');
   const inputs = new Map();
   const rows = groups(w).map((g) => h('div', { class: 'item' }, h('h2', {}, g[0].exercise_name),
     h('div', { class: 'sets' }, g.map((s) => {
+      const id = `${s.exercise_id}-${s.set_no}`;
       const input = h('input', {
-        type: 'number', inputmode: 'numeric', min: 0, max: 10000, step: 1, value: draft[s.id] ?? s.planned,
+        type: 'number', inputmode: 'numeric', min: 0, max: 10000, step: 1, value: draft[id] ?? s.planned,
         onfocus: (e) => e.target.select(),
-        oninput: () => { draft[s.id] = input.value; localStorage.setItem(key, JSON.stringify(draft)); },
+        oninput: () => { draft[id] = input.value; localStorage.setItem(key, JSON.stringify(draft)); },
       });
-      inputs.set(s.id, input);
+      inputs.set(id, input);
       return h('label', {}, `Set ${s.set_no}`, input);
     }))));
   return [h('h1', {}, 'Go'), h('p', {}, 'Change any number that was different, then press Done.'), ...rows,
     button('Done', async () => {
-      const actuals = [...inputs].map(([id, input]) => ({ id, actual: Number(input.value) }));
       if ([...inputs.values()].some((i) => i.value === '' || !i.checkValidity())) throw new Error('Fill in every set with a whole number. 0 is fine.');
-      const ups = await ok(db.rpc('finish_workout', { p_workout: w.id, p_actuals: actuals }));
+      const now = store.workouts.find((x) => x.workout_date === w.workout_date);
+      putWorkout({ ...now, status: 'done', completed_at: new Date().toISOString(),
+        workout_sets: now.workout_sets.map((s) => ({ ...s, actual: Number(inputs.get(`${s.exercise_id}-${s.set_no}`).value) })) });
       localStorage.removeItem(key);
-      await show('today');
-      if (ups.length) say('New full numbers: ' + ups.map((u) => `${u.name} ${u.targets.join(' and ')}`).join(', '));
+      show('today');
+      refresh();
     }, { class: 'main' })];
 }
 
-async function historyScreen() {
-  const workouts = await ok(db.from('workouts').select(WORKOUT).order('workout_date', { ascending: false }).limit(100));
+function historyScreen() {
+  const { workouts } = store;
   if (!workouts.length) return [h('h1', {}, 'History'), h('p', {}, 'Your workouts will show here.')];
   const status = { rest: 'Rest day', planned: 'Not started', started: 'Not finished' };
   return [h('h1', {}, 'History'), ...workouts.map((w) => h('div', { class: 'item' },
     h('h2', {}, niceDate(w.workout_date)),
-    h('p', { class: 'quiet' }, [`Energy ${w.energy}`, w.note, status[w.status]].filter(Boolean).join(' · ')),
+    h('p', { class: 'quiet' }, [`Energy ${w.energy}`, w.note, status[w.status], w.pending && 'Saved on this phone'].filter(Boolean).join(' · ')),
     groups(w).map((g) => h('div', {}, `${g[0].exercise_name}: planned ${list(g.map((s) => s.planned))}`,
       w.status === 'done' && h('strong', {}, `, did ${list(g.map((s) => s.actual))}`)))))];
 }
 
-async function progressScreen() {
-  const [exercises, events] = await Promise.all([
-    ok(db.from('exercises').select('*').eq('active', true).order('position')),
-    ok(db.from('progress_events').select('*').order('event_date')),
-  ]);
+function progressScreen() {
+  const { exercises, events } = store;
   const sum = (n) => n.reduce((a, b) => a + b, 0);
   return [h('h1', {}, 'Progress'), h('p', { class: 'quiet' }, 'Full numbers from your first day until now.'), ...exercises.map((e) => {
     const steps = [e.start_targets, ...events.filter((p) => p.exercise_id === e.id).map((p) => p.new_targets), e.targets];
@@ -228,11 +298,8 @@ function line(values, label) {
   return svg;
 }
 
-async function settingsScreen() {
-  const [current, exercises] = await Promise.all([
-    ok(db.from('settings').select('*').single()),
-    ok(db.from('exercises').select('*').eq('active', true).order('position')),
-  ]);
+function settingsScreen() {
+  const { settings: current, exercises } = store;
   const days = new Set(current.workout_days);
   const rows = exercises.map((e) => ({ id: e.id, name: e.name, targets: [...e.targets] }));
   const removed = [];
@@ -250,6 +317,7 @@ async function settingsScreen() {
   draw();
 
   const save = async () => {
+    if (!navigator.onLine) throw new Error('Saving settings needs internet.');
     if (rows.some((r) => !r.name.trim() || r.targets.some((n) => !Number.isInteger(n) || n < 1 || n > 1000))) {
       throw new Error('Every exercise needs a name and whole numbers from 1.');
     }
@@ -260,7 +328,8 @@ async function settingsScreen() {
       else r.id = (await ok(db.from('exercises').insert({ ...values, start_targets: r.targets }).select('id').single())).id;
     }
     if (removed.length) await ok(db.from('exercises').update({ active: false }).in('id', removed));
-    await show('settings');
+    await sync();
+    show('settings');
     say('Saved.');
   };
 
@@ -272,10 +341,18 @@ async function settingsScreen() {
     h('h2', {}, 'Full numbers'), h('p', { class: 'quiet' }, 'Reps for each set on a normal day.'), box,
     button('Add exercise', async () => { rows.push({ name: '', targets: [5, 5] }); draw(); }),
     button('Save', save, { class: 'main' }),
-    h('div', { class: 'row' }, button('Export my data', exportData), button('Sign out', () => db.auth.signOut({ scope: 'local' })))];
+    h('div', { class: 'row' }, button('Export my data', exportData), button('Sign out', signOut))];
+}
+
+async function signOut() {
+  if (store.workouts.some((w) => w.pending) && !(await sync())) throw new Error('A workout is only saved on this phone. Go online first, then sign out.');
+  await db.auth.signOut({ scope: 'local' });
+  localStorage.removeItem(STORE);
+  store = null;
 }
 
 async function exportData() {
+  if (!navigator.onLine) throw new Error('Exporting needs internet.');
   const out = { exported_at: new Date().toISOString() };
   for (const table of ['settings', 'exercises', 'workouts', 'workout_sets', 'progress_events']) {
     out[table] = [];
@@ -293,20 +370,35 @@ async function exportData() {
 // ---- Start ----
 tabs.addEventListener('click', (e) => { if (e.target.dataset.tab) show(e.target.dataset.tab); });
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && settings && !tabs.hidden && shownDate !== today()) show('today');
+  if (document.hidden || tabs.hidden || !store.settings) return;
+  if (shownDate !== today()) show('today');
+  refresh();
 });
-let signedInAs = null;
-db.auth.onAuthStateChange((_event, session) => {
-  const id = session?.user.id ?? null;
-  if (id && id === signedInAs) return; // only a token refresh
+for (const event of ['online', 'offline']) window.addEventListener(event, () => { showNotice(); if (!tabs.hidden) refresh(); });
+
+function enter(id) {
   signedInAs = id;
-  // Supabase asks for no database calls inside this callback, so wait a moment
-  setTimeout(async () => {
-    if (!id) return loginScreen();
-    const { error } = await db.rpc('ensure_setup');
-    if (error) console.error(error.message);
-    tabs.hidden = false;
-    settings = (await db.from('settings').select('*').single()).data ?? settings;
-    show('today');
+  if (store?.user !== id) store = { user: id, settings: null, exercises: [], workouts: [], events: [] };
+  tabs.hidden = false;
+  if (store.settings) show('today');
+  refresh().then(() => { if (!store.settings) show('today'); });
+}
+
+// Open straight from the copy on the phone, with or without internet
+if (store?.settings && localStorage.getItem(TOKEN)) enter(store.user);
+
+db.auth.onAuthStateChange((event, session) => {
+  // Supabase asks for no calls inside this callback, so wait a moment
+  setTimeout(() => {
+    if (session) {
+      if (session.user.id !== signedInAs) enter(session.user.id);
+      else if (event === 'TOKEN_REFRESHED') refresh();
+    } else if (event === 'SIGNED_OUT' || !signedInAs) {
+      signedInAs = null; // unsaved workouts stay on the phone until the same person signs in again
+      loginScreen();
+    }
   });
 });
+
+navigator.serviceWorker?.register('sw.js').catch((e) => console.error('Offline copy:', e.message));
+navigator.storage?.persist?.();
