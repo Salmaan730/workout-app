@@ -1,1 +1,10 @@
 # workout-app
+
+A small personal workout app. Plain HTML, CSS and JavaScript on GitHub Pages, data and login in Supabase, daily plan from Groq through a Supabase Edge Function.
+
+- `supabase/functions/plan/rules.js`: the number rules
+- `supabase/functions/plan/planner.js`: builds and saves the daily plan
+- `supabase/functions/plan/index.ts`: the Edge Function, signed in users only
+- `npm test`: checks the rules
+
+The key in `app.js` is the Supabase publishable key, which is meant to be public. The Groq key lives only in Supabase secrets.
