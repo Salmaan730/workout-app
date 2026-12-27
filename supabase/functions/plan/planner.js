@@ -55,6 +55,7 @@ export async function makePlan(db, input, askAI) {
       today, energy, note, asked_for: adjusted, level: BANDS[band].label, extra_rep_allowed: !!BANDS[band].bonus,
       exercises: exercises.map((e, i) => ({
         number: i + 1, name: e.name, unit: e.unit, full_numbers: e.targets, allowed_today: setsFor(e.targets, band),
+        did_last_time: last?.workout_sets.filter((s) => s.exercise_id === e.id).sort((a, b) => a.set_no - b.set_no).map((s) => s.actual) ?? [],
       })),
       last_workout: last ? describe(last) : null,
       last_14_days: recent.filter((w) => w.workout_date !== today).map(describe),
