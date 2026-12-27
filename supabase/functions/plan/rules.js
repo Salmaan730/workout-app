@@ -42,7 +42,7 @@ export function nextWorkoutDate(after, days) {
 const PAIN = /\b(pain\w*|hurt\w*|sore\w*|ach(e|es|y|ing)|injur\w*|strain\w*|sprain\w*|twinge\w*)\b/i;
 const NO_PAIN = /\b(no|not|without|isn'?t|aren'?t|doesn'?t|don'?t|never)\b[^,.;]{0,20}\b(pain\w*|hurt\w*|sore\w*|ach(e|es|y|ing)|injur\w*)\b/i;
 const PARTS = [
-  [/\b(shoulders?|elbows?|wrists?|arms?|forearms?|biceps?|triceps?|chest|hands?|fingers?|neck)\b/i, /pull|chin|row|push|press|dip/i],
+  [/\b(shoulders?|elbows?|wrists?|arms?|forearms?|biceps?|triceps?|chest|hands?|fingers?|neck)\b/i, /pull|chin|row|push|press|dip|hang/i],
   [/\b(knees?|ankles?|foot|feet|cal(f|ves)|quads?|thighs?|hamstrings?|glutes?|legs?|shins?|toes?|hips?)\b/i, /squat|lunge|step|jump|run|cal(f|ves)/i],
   [/\b(hips?|groin|legs?|stomach|abs?|abdomen|abdominals?|core|ribs?)\b/i, /leg ?raise|sit.?up|crunch|plank/i],
   [/\b(back|spine)\b/i, /pull|chin|row|squat|lunge|leg ?raise|sit.?up|crunch|plank/i],

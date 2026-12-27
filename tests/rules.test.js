@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { addDays, bandFor, checkAnswer, isoDay, nextWorkoutDate, painSkips, setsFor, todayIn } from '../supabase/functions/plan/rules.js';
 import { buildPlan, makePlan } from '../supabase/functions/plan/planner.js';
 
-const EX = [['Pullups', [1, 1]], ['Pushups', [6, 6]], ['Squats', [12, 12]], ['Leg raises', [6, 6]]]
+const EX = [['Pullups', [1, 1]], ['Pushups', [6, 6]], ['Squats', [12, 12]], ['Hanging leg raises', [6, 6]]]
   .map(([name, targets], i) => ({ id: 'e' + (i + 1), name, targets, unit: 'reps' }));
 const names = (note) => EX.filter((e) => painSkips(note, EX).has(e.id)).map((e) => e.name);
 const good = (band, extra = {}) => ({
@@ -37,7 +37,8 @@ test('dates', () => {
 });
 
 test('pain', () => {
-  assert.deepEqual(names('sore shoulder'), ['Pullups', 'Pushups']);
+  assert.deepEqual(names('sore shoulder'), ['Pullups', 'Pushups', 'Hanging leg raises']);
+  assert.deepEqual(names('leg raises hurt'), ['Squats', 'Hanging leg raises']); // "leg" also rests squats, on the safe side
   assert.deepEqual(names('my knee hurts'), ['Squats']);
   assert.deepEqual(names('push-ups hurt'), ['Pushups']);
   assert.deepEqual(names('shoulder fine, knee aching'), ['Squats']);
@@ -101,7 +102,7 @@ test('change once, never after starting, pain still skipped', async () => {
   await assert.rejects(makePlan(fakeDb([planned({ status: 'started' })]), { energy: 5 }, null));
   const sore = fakeDb();
   await makePlan(sore, { energy: 5, note: 'sore shoulder' }, null);
-  assert.deepEqual(sore.saved[0].p_skipped, ['Pullups', 'Pushups']);
+  assert.deepEqual(sore.saved[0].p_skipped, ['Pullups', 'Pushups', 'Hanging leg raises']);
 });
 
 test('works from the phone copy with no database', async () => {
