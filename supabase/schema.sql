@@ -1,0 +1,326 @@
+-- The whole database: tables, who may see what, and the functions the app calls.
+-- Every person sees only their own rows. Run it once on a new, empty Supabase project.
+
+create table public.settings (
+  user_id uuid not null default auth.uid(),
+  workout_days integer[] not null default '{1,3,5}'::integer[],
+  timezone text not null default 'Africa/Johannesburg'::text,
+  created_at timestamp with time zone not null default now(),
+  constraint settings_pkey PRIMARY KEY (user_id),
+  constraint settings_user_id_fkey FOREIGN KEY (user_id) REFERENCES auth.users(id) ON DELETE CASCADE,
+  constraint settings_workout_days_check CHECK ((workout_days <@ ARRAY[1, 2, 3, 4, 5, 6, 7]))
+);
+
+create table public.exercises (
+  id uuid not null default gen_random_uuid(),
+  user_id uuid not null default auth.uid(),
+  name text not null,
+  unit text not null default 'reps'::text,
+  targets integer[] not null,
+  start_targets integer[] not null,
+  "position" integer not null default 0,
+  active boolean not null default true,
+  created_at timestamp with time zone not null default now(),
+  constraint exercises_id_user_id_key UNIQUE (id, user_id),
+  constraint exercises_pkey PRIMARY KEY (id),
+  constraint exercises_user_id_fkey FOREIGN KEY (user_id) REFERENCES auth.users(id) ON DELETE CASCADE,
+  constraint exercises_name_check CHECK (((char_length(name) >= 1) AND (char_length(name) <= 60))),
+  constraint exercises_start_targets_check CHECK ((((cardinality(start_targets) >= 1) AND (cardinality(start_targets) <= 10)) AND (1 <= ALL (start_targets)) AND (array_position(start_targets, NULL::integer) IS NULL))),
+  constraint exercises_targets_check CHECK ((((cardinality(targets) >= 1) AND (cardinality(targets) <= 10)) AND (1 <= ALL (targets)) AND (1000 >= ALL (targets)) AND (array_position(targets, NULL::integer) IS NULL))),
+  constraint exercises_unit_check CHECK ((unit = ANY (ARRAY['reps'::text, 'minutes'::text])))
+);
+
+create table public.workouts (
+  id uuid not null default gen_random_uuid(),
+  user_id uuid not null default auth.uid(),
+  workout_date date not null,
+  energy integer not null,
+  note text,
+  reason text,
+  source text not null,
+  adjusted text,
+  status text not null default 'planned'::text,
+  created_at timestamp with time zone not null default now(),
+  completed_at timestamp with time zone,
+  skipped text[] not null default '{}'::text[],
+  bonus_exercise_id uuid,
+  effort integer,
+  constraint workouts_id_user_id_key UNIQUE (id, user_id),
+  constraint workouts_user_id_workout_date_key UNIQUE (user_id, workout_date),
+  constraint workouts_pkey PRIMARY KEY (id),
+  constraint workouts_bonus_exercise_id_user_id_fkey FOREIGN KEY (bonus_exercise_id, user_id) REFERENCES exercises(id, user_id) ON DELETE SET NULL (bonus_exercise_id),
+  constraint workouts_user_id_fkey FOREIGN KEY (user_id) REFERENCES auth.users(id) ON DELETE CASCADE,
+  constraint workouts_adjusted_check CHECK ((adjusted = ANY (ARRAY['easier'::text, 'harder'::text]))),
+  constraint workouts_effort_check CHECK (((effort >= 0) AND (effort <= 10))),
+  constraint workouts_energy_check CHECK (((energy >= 0) AND (energy <= 10))),
+  constraint workouts_note_check CHECK ((char_length(note) <= 500)),
+  constraint workouts_reason_check CHECK ((char_length(reason) <= 500)),
+  constraint workouts_source_check CHECK ((source = ANY (ARRAY['ai'::text, 'fallback'::text, 'rest'::text]))),
+  constraint workouts_status_check CHECK ((status = ANY (ARRAY['planned'::text, 'started'::text, 'done'::text, 'rest'::text])))
+);
+
+create table public.workout_sets (
+  id uuid not null default gen_random_uuid(),
+  user_id uuid not null default auth.uid(),
+  workout_id uuid not null,
+  exercise_id uuid,
+  exercise_name text not null,
+  unit text not null default 'reps'::text,
+  "position" integer not null default 0,
+  set_no integer not null,
+  planned integer not null,
+  actual integer,
+  rest integer,
+  constraint workout_sets_workout_id_exercise_id_set_no_key UNIQUE (workout_id, exercise_id, set_no),
+  constraint workout_sets_pkey PRIMARY KEY (id),
+  constraint workout_sets_exercise_id_user_id_fkey FOREIGN KEY (exercise_id, user_id) REFERENCES exercises(id, user_id) ON DELETE SET NULL (exercise_id),
+  constraint workout_sets_user_id_fkey FOREIGN KEY (user_id) REFERENCES auth.users(id) ON DELETE CASCADE,
+  constraint workout_sets_workout_id_user_id_fkey FOREIGN KEY (workout_id, user_id) REFERENCES workouts(id, user_id) ON DELETE CASCADE,
+  constraint workout_sets_actual_check CHECK (((actual >= 0) AND (actual <= 10000))),
+  constraint workout_sets_planned_check CHECK (((planned >= 1) AND (planned <= 1001))),
+  constraint workout_sets_rest_check CHECK (((rest >= 30) AND (rest <= 300))),
+  constraint workout_sets_set_no_check CHECK (((set_no >= 1) AND (set_no <= 10))),
+  constraint workout_sets_unit_check CHECK ((unit = ANY (ARRAY['reps'::text, 'minutes'::text])))
+);
+
+create table public.progress_events (
+  id uuid not null default gen_random_uuid(),
+  user_id uuid not null default auth.uid(),
+  exercise_id uuid not null,
+  workout_id uuid,
+  event_date date not null,
+  old_targets integer[] not null,
+  new_targets integer[] not null,
+  created_at timestamp with time zone not null default now(),
+  constraint progress_events_exercise_id_event_date_key UNIQUE (exercise_id, event_date),
+  constraint progress_events_pkey PRIMARY KEY (id),
+  constraint progress_events_exercise_id_user_id_fkey FOREIGN KEY (exercise_id, user_id) REFERENCES exercises(id, user_id) ON DELETE CASCADE,
+  constraint progress_events_user_id_fkey FOREIGN KEY (user_id) REFERENCES auth.users(id) ON DELETE CASCADE,
+  constraint progress_events_workout_id_user_id_fkey FOREIGN KEY (workout_id, user_id) REFERENCES workouts(id, user_id) ON DELETE SET NULL (workout_id)
+);
+
+create table public.goals (
+  user_id uuid not null default auth.uid(),
+  start_date date not null,
+  end_date date not null,
+  items jsonb not null,
+  note text not null default ''::text,
+  updated_at timestamp with time zone not null default now(),
+  constraint goals_pkey PRIMARY KEY (user_id),
+  constraint goals_user_id_fkey FOREIGN KEY (user_id) REFERENCES auth.users(id) ON DELETE CASCADE,
+  constraint goals_check CHECK ((end_date > start_date)),
+  constraint goals_items_check CHECK ((jsonb_typeof(items) = 'array'::text))
+);
+
+CREATE INDEX exercises_user_id_idx ON public.exercises USING btree (user_id);
+CREATE INDEX progress_events_exercise_id_user_id_idx ON public.progress_events USING btree (exercise_id, user_id);
+CREATE INDEX progress_events_user_id_idx ON public.progress_events USING btree (user_id);
+CREATE INDEX progress_events_workout_id_user_id_idx ON public.progress_events USING btree (workout_id, user_id);
+CREATE INDEX workout_sets_exercise_id_user_id_idx ON public.workout_sets USING btree (exercise_id, user_id);
+CREATE INDEX workout_sets_user_id_idx ON public.workout_sets USING btree (user_id);
+CREATE INDEX workout_sets_workout_id_user_id_idx ON public.workout_sets USING btree (workout_id, user_id);
+CREATE INDEX workouts_bonus_exercise_id_user_id_idx ON public.workouts USING btree (bonus_exercise_id, user_id);
+
+alter table public.settings enable row level security;
+revoke all on public.settings from anon;
+grant select, insert, update, delete on public.settings to authenticated;
+create policy "own rows only" on public.settings for all to authenticated
+  using ((select auth.uid()) = user_id) with check ((select auth.uid()) = user_id);
+
+alter table public.exercises enable row level security;
+revoke all on public.exercises from anon;
+grant select, insert, update, delete on public.exercises to authenticated;
+create policy "own rows only" on public.exercises for all to authenticated
+  using ((select auth.uid()) = user_id) with check ((select auth.uid()) = user_id);
+
+alter table public.workouts enable row level security;
+revoke all on public.workouts from anon;
+grant select, insert, update, delete on public.workouts to authenticated;
+create policy "own rows only" on public.workouts for all to authenticated
+  using ((select auth.uid()) = user_id) with check ((select auth.uid()) = user_id);
+
+alter table public.workout_sets enable row level security;
+revoke all on public.workout_sets from anon;
+grant select, insert, update, delete on public.workout_sets to authenticated;
+create policy "own rows only" on public.workout_sets for all to authenticated
+  using ((select auth.uid()) = user_id) with check ((select auth.uid()) = user_id);
+
+alter table public.progress_events enable row level security;
+revoke all on public.progress_events from anon;
+grant select, insert, update, delete on public.progress_events to authenticated;
+create policy "own rows only" on public.progress_events for all to authenticated
+  using ((select auth.uid()) = user_id) with check ((select auth.uid()) = user_id);
+
+alter table public.goals enable row level security;
+revoke all on public.goals from anon;
+grant select, insert, update, delete on public.goals to authenticated;
+create policy "own rows only" on public.goals for all to authenticated
+  using ((select auth.uid()) = user_id) with check ((select auth.uid()) = user_id);
+
+CREATE OR REPLACE FUNCTION public.delete_workout(p_date date)
+ RETURNS void
+ LANGUAGE plpgsql
+ SET search_path TO ''
+AS $function$
+declare
+  v_id uuid;
+  v_ev record;
+  v_now int[];
+  v_i int;
+begin
+  select w.id into v_id from public.workouts w where w.user_id = auth.uid() and w.workout_date = p_date for update;
+  if v_id is null then return; end if;
+  for v_ev in
+    select g.* from public.progress_events g
+     where g.user_id = auth.uid() and g.event_date >= p_date and g.event_date < p_date + 7
+       and (g.workout_id = v_id or (
+         exists (select 1 from public.workout_sets s where s.workout_id = v_id and s.exercise_id = g.exercise_id)
+         and (select count(distinct w.id) from public.workouts w join public.workout_sets s on s.workout_id = w.id
+               where w.user_id = auth.uid() and w.status = 'done' and w.id <> v_id and s.exercise_id = g.exercise_id
+                 and w.workout_date > g.event_date - 7 and w.workout_date <= g.event_date) < 2))
+  loop
+    select e.targets into v_now from public.exercises e where e.id = v_ev.exercise_id and e.user_id = auth.uid() for update;
+    if array_length(v_now, 1) = array_length(v_ev.new_targets, 1) and array_length(v_ev.old_targets, 1) = array_length(v_ev.new_targets, 1) then
+      for v_i in 1 .. array_length(v_now, 1) loop
+        v_now[v_i] := greatest(1, v_now[v_i] - (v_ev.new_targets[v_i] - v_ev.old_targets[v_i]));
+      end loop;
+      update public.exercises set targets = v_now where id = v_ev.exercise_id and user_id = auth.uid();
+    end if;
+    delete from public.progress_events where id = v_ev.id;
+  end loop;
+  delete from public.workouts where id = v_id;
+end $function$;
+revoke all on function public.delete_workout(p_date date) from public, anon;
+grant execute on function public.delete_workout(p_date date) to authenticated;
+
+CREATE OR REPLACE FUNCTION public.ensure_setup()
+ RETURNS void
+ LANGUAGE plpgsql
+ SET search_path TO ''
+AS $function$
+begin
+  insert into public.settings (user_id) values (auth.uid()) on conflict do nothing;
+  if found then
+    insert into public.exercises (name, targets, start_targets, position) values
+      ('Pullups', '{1,1}', '{1,1}', 1),
+      ('Pushups', '{6,6}', '{6,6}', 2),
+      ('Squats', '{12,12}', '{12,12}', 3),
+      ('Hanging leg raises', '{6,6}', '{6,6}', 4);
+  end if;
+end $function$;
+revoke all on function public.ensure_setup() from public, anon;
+grant execute on function public.ensure_setup() to authenticated;
+
+CREATE OR REPLACE FUNCTION public.save_plan(p_energy integer, p_note text, p_reason text, p_source text, p_adjusted text, p_skipped text[], p_bonus uuid, p_sets jsonb)
+ RETURNS uuid
+ LANGUAGE plpgsql
+ SET search_path TO ''
+AS $function$
+declare
+  v_id uuid;
+  v_date date;
+  v_count int;
+begin
+  select (now() at time zone s.timezone)::date into strict v_date
+    from public.settings s where s.user_id = auth.uid();
+
+  insert into public.workouts as w
+    (workout_date, energy, note, reason, source, adjusted, skipped, bonus_exercise_id, status)
+  values (v_date, p_energy, nullif(p_note, ''), p_reason, p_source, p_adjusted, coalesce(p_skipped, '{}'), p_bonus,
+    case when jsonb_array_length(p_sets) = 0 then 'rest' else 'planned' end)
+  on conflict (user_id, workout_date) do update set
+    energy = excluded.energy, note = excluded.note, reason = excluded.reason, source = excluded.source,
+    adjusted = excluded.adjusted, skipped = excluded.skipped, bonus_exercise_id = excluded.bonus_exercise_id,
+    status = excluded.status
+    where w.status in ('planned', 'rest')
+  returning w.id into v_id;
+  if v_id is null then raise exception 'locked: today''s workout has already started'; end if;
+
+  delete from public.workout_sets where workout_id = v_id;
+  insert into public.workout_sets (workout_id, exercise_id, exercise_name, unit, position, set_no, planned, rest)
+  select v_id, e.id, e.name, e.unit, e.position, x.set_no, x.planned, x.rest
+    from jsonb_to_recordset(p_sets) as x(exercise_id uuid, set_no int, planned int, rest int)
+    join public.exercises e on e.id = x.exercise_id and e.user_id = auth.uid() and e.active
+   where x.planned <= e.targets[x.set_no];   -- never above the full number
+  get diagnostics v_count = row_count;
+  if v_count <> jsonb_array_length(p_sets) then raise exception 'plan does not match the current exercises'; end if;
+  return v_id;
+end $function$;
+revoke all on function public.save_plan(p_energy integer, p_note text, p_reason text, p_source text, p_adjusted text, p_skipped text[], p_bonus uuid, p_sets jsonb) from public, anon;
+grant execute on function public.save_plan(p_energy integer, p_note text, p_reason text, p_source text, p_adjusted text, p_skipped text[], p_bonus uuid, p_sets jsonb) to authenticated;
+
+CREATE OR REPLACE FUNCTION public.sync_workout(p jsonb)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SET search_path TO ''
+AS $function$
+declare
+  v_date date := (p->>'workout_date')::date;
+  v_status text := p->>'status';
+  v_today date;
+  v_old text;
+  v_id uuid;
+  v_ex record;
+  v_done int;
+  v_missed int;
+  v_new int[];
+  v_i int;
+  v_out jsonb := '[]';
+begin
+  select (now() at time zone s.timezone)::date into strict v_today from public.settings s where s.user_id = auth.uid();
+  if v_date is null or v_date > v_today + 1 or v_date < v_today - 90 then raise exception 'workout date is out of range'; end if;
+
+  select w.status into v_old from public.workouts w where w.user_id = auth.uid() and w.workout_date = v_date for update;
+  if v_old = 'done' or (v_old = 'started' and v_status in ('planned', 'rest')) then return v_out; end if;
+
+  insert into public.workouts as w
+    (workout_date, energy, note, reason, source, adjusted, skipped, bonus_exercise_id, status, completed_at, effort)
+  values (v_date, (p->>'energy')::int, nullif(p->>'note', ''), p->>'reason', p->>'source', p->>'adjusted',
+    coalesce(array(select jsonb_array_elements_text(p->'skipped')), '{}'),
+    (select e.id from public.exercises e where e.id = (p->>'bonus_exercise_id')::uuid and e.user_id = auth.uid()),
+    v_status, case when v_status = 'done' then coalesce((p->>'completed_at')::timestamptz, now()) end,
+    case when v_status = 'done' then (p->>'effort')::int end)
+  on conflict (user_id, workout_date) do update set
+    energy = excluded.energy, note = excluded.note, reason = excluded.reason, source = excluded.source,
+    adjusted = excluded.adjusted, skipped = excluded.skipped, bonus_exercise_id = excluded.bonus_exercise_id,
+    status = excluded.status, completed_at = excluded.completed_at, effort = excluded.effort
+  returning w.id into v_id;
+
+  delete from public.workout_sets where workout_id = v_id;
+  insert into public.workout_sets (workout_id, exercise_id, exercise_name, unit, position, set_no, planned, actual, rest)
+  select v_id, e.id, x.exercise_name, x.unit, x.position, x.set_no, x.planned,
+         case when v_status = 'done' then coalesce(x.actual, 0) end, x.rest
+    from jsonb_to_recordset(p->'workout_sets') as x(exercise_id uuid, exercise_name text, unit text, position int, set_no int, planned int, actual int, rest int)
+    left join public.exercises e on e.id = x.exercise_id and e.user_id = auth.uid();
+
+  if v_status <> 'done' then return v_out; end if;
+  if (p->>'effort')::int >= 9 then return v_out; end if;   -- it felt too hard, so no extra rep
+
+  for v_ex in
+    select e.id, e.name, e.targets from public.exercises e
+     where e.user_id = auth.uid() and e.active
+       and exists (select 1 from public.workout_sets s where s.workout_id = v_id and s.exercise_id = e.id)
+       and not exists (select 1 from public.progress_events g where g.exercise_id = e.id
+                        and g.event_date > v_date - 7 and g.event_date < v_date + 7)
+     order by e.position for update
+  loop
+    select count(distinct w.id), count(*) filter (where s.actual < s.planned) into v_done, v_missed
+      from public.workouts w join public.workout_sets s on s.workout_id = w.id
+     where w.user_id = auth.uid() and w.status = 'done' and s.exercise_id = v_ex.id
+       and w.workout_date > v_date - 7 and w.workout_date <= v_date;
+    if v_done >= 2 and v_missed = 0 then
+      v_new := v_ex.targets;
+      v_i := array_position(v_new, (select min(t) from unnest(v_new) t));
+      if v_new[v_i] < 1000 then
+        v_new[v_i] := v_new[v_i] + 1;
+        update public.exercises set targets = v_new where id = v_ex.id;
+        insert into public.progress_events (exercise_id, workout_id, event_date, old_targets, new_targets)
+        values (v_ex.id, v_id, v_date, v_ex.targets, v_new);
+        v_out := v_out || jsonb_build_object('name', v_ex.name, 'targets', to_jsonb(v_new));
+      end if;
+    end if;
+  end loop;
+  return v_out;
+end $function$;
+revoke all on function public.sync_workout(p jsonb) from public, anon;
+grant execute on function public.sync_workout(p jsonb) to authenticated;
