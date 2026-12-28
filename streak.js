@@ -33,3 +33,11 @@ export function missedDays({ today, workoutDays, workouts }) {
   for (let d = first; d && d < today; d = addDays(d, 1)) if (workoutDays.includes(isoDay(d)) && !recorded.has(d)) missed.push(d);
   return missed;
 }
+
+// The latest planned workouts, so one missed day does not hide the rest: { did: 7, of: 10 }
+export function lately({ today, workoutDays, workouts }, most = 10) {
+  const days = [...workouts.filter((w) => w.status === 'done').map((w) => [w.workout_date, 1]),
+    ...workouts.filter((w) => ['planned', 'started'].includes(w.status) && w.workout_date < today).map((w) => [w.workout_date, 0]),
+    ...missedDays({ today, workoutDays, workouts }).map((d) => [d, 0])].sort((a, b) => (a[0] < b[0] ? 1 : -1)).slice(0, most);
+  return { did: days.filter((d) => d[1]).length, of: days.length };
+}

@@ -39,20 +39,22 @@ export function nextWorkoutDate(after, days) {
 }
 
 // ---- Pain ----
-const PAIN = /\b(pain\w*|hurt\w*|sore\w*|ach(e|es|y|ing)|injur\w*|strain\w*|sprain\w*|twinge\w*)\b/i;
-const NO_PAIN = /\b(no|not|without|isn'?t|aren'?t|doesn'?t|don'?t|never)\b[^,.;]{0,20}\b(pain\w*|hurt\w*|sore\w*|ach(e|es|y|ing)|injur\w*)\b/i;
+const PAIN = /\b(pain\w*|hurt\w*|sore\w*|ach(e|es|y|ing)|injur\w*|strain\w*|sprain\w*|twinge\w*|tight\w*|stiff\w*|unstable|swollen|swelling|numb\w*|tender\w*|cramp\w*|tweak\w*|pulled (a|my))\b/i;
+const NO_PAIN = /\b(no|not|without|isn'?t|aren'?t|doesn'?t|don'?t|never)\b[^,.;]{0,20}\b(pain\w*|hurt\w*|sore\w*|ach(e|es|y|ing)|injur\w*|strain\w*|sprain\w*|twinge\w*|tight\w*|stiff\w*|unstable|swollen|swelling|numb\w*|tender\w*|cramp\w*|tweak\w*|pulled (a|my))\b/i;
+const TIRED = /\b(tired\w*|exhaust\w*|fatigue\w*|sleepy|weak|lazy|heavy|unmotivated|low energy)\b/i;
 const PARTS = [
   [/\b(shoulders?|elbows?|wrists?|arms?|forearms?|biceps?|triceps?|chest|hands?|fingers?|neck)\b/i, /pull|chin|row|push|press|dip|hang/i],
   [/\b(knees?|ankles?|foot|feet|cal(f|ves)|quads?|thighs?|hamstrings?|glutes?|legs?|shins?|toes?|hips?)\b/i, /squat|lunge|step|jump|run|cal(f|ves)/i],
   [/\b(hips?|groin|legs?|stomach|abs?|abdomen|abdominals?|core|ribs?)\b/i, /leg ?raise|sit.?up|crunch|plank/i],
   [/\b(back|spine)\b/i, /pull|chin|row|squat|lunge|leg ?raise|sit.?up|crunch|plank/i],
 ];
+const phrases = (note) => (note || '').split(/[.,;!\n]|\bbut\b/i);
 const letters = (s) => s.toLowerCase().replace(/[^a-z]/g, '');
 
 // Exercises the note clearly rules out
 export function painSkips(note, exercises) {
   const skip = new Set();
-  for (const part of (note || '').split(/[.,;!\n]|\bbut\b/i)) {
+  for (const part of phrases(note)) {
     if (!PAIN.test(part) || NO_PAIN.test(part)) continue;
     for (const e of exercises) {
       if (letters(part).includes(letters(e.name).replace(/s$/, ''))) skip.add(e.id);
@@ -62,22 +64,47 @@ export function painSkips(note, exercises) {
   return skip;
 }
 
+// Tiredness alone never skips an exercise. A body part or an exercise with an unclear complaint may, so the AI can judge it.
+export function mayHurt(note, exercises) {
+  return phrases(note).some((part) => {
+    if (NO_PAIN.test(part)) return false;
+    if (PAIN.test(part)) return true;
+    const named = PARTS.some(([body]) => body.test(part)) || exercises.some((e) => letters(part).includes(letters(e.name).replace(/s$/, '')));
+    return named && !TIRED.test(part);
+  });
+}
+
+// ---- Rest between two sets, in seconds. The AI picks inside these limits. ----
+const HARD = /pull.?up|chin.?up|dip|muscle.?up|hanging|pistol|handstand/i;
+const LIGHT = /plank|crunch|sit.?up|calf|raise|curl|stretch/i;
+export function restFor(exercise, { effort = null, missed = false } = {}) {
+  const few = exercise.unit !== 'minutes' && Math.max(...exercise.targets) <= 5;
+  const kind = HARD.test(exercise.name) ? 'hard' : LIGHT.test(exercise.name) ? 'light' : few ? 'hard' : 'medium';
+  const [min, usual, max] = { hard: [90, 120, 180], medium: [60, 90, 150], light: [45, 60, 90] }[kind];
+  const more = (effort ?? 0) >= 8 || missed ? 30 : 0;
+  return { kind, min, max, usual: Math.min(max, usual + more) };
+}
+export const limitRest = (seconds, limits) => Number.isFinite(seconds)
+  ? Math.min(limits.max, Math.max(limits.min, Math.round(seconds / 15) * 15)) : limits.usual;
+
 // ---- Checking the AI's answer. Throws when anything breaks the rules. ----
 export function checkAnswer(answer, exercises, band, note) {
   const rows = answer?.exercises;
   if (!Array.isArray(rows) || rows.length !== exercises.length) throw new Error('wrong number of exercises');
   const skip = new Set();
+  const rest = new Map();
   exercises.forEach((e, i) => {
     const found = rows.filter((r) => r.number === i + 1);
     if (found.length !== 1) throw new Error('missing or repeated exercise');
     if (found[0].skip) {
-      if (!note) throw new Error('skipped without a note');
+      if (!mayHurt(note, exercises)) throw new Error('skipped without pain in the note');
       skip.add(e.id);
     } else if (JSON.stringify(found[0].reps) !== JSON.stringify(setsFor(e.targets, band))) {
       throw new Error('numbers outside the band');
     }
+    rest.set(e.id, found[0].rest_seconds);
   });
   const reason = typeof answer.reason === 'string' ? answer.reason.replace(/\s+/g, ' ').trim() : '';
   if (!reason || reason.length > 300) throw new Error('bad reason');
-  return { skip, reason, bonusId: exercises[answer.bonus_exercise - 1]?.id ?? null };
+  return { skip, rest, reason, bonusId: exercises[answer.bonus_exercise - 1]?.id ?? null };
 }

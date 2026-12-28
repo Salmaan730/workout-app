@@ -1,7 +1,7 @@
 import { addDays, nextWorkoutDate, isoDay, todayIn } from './supabase/functions/plan/rules.js';
 import { buildPlan } from './supabase/functions/plan/planner.js';
-import { addMonths, buildGoal, dayProblems, daysBetween, goalNeedsUpdate, settingsProblems, sum, withExtra } from './supabase/functions/plan/coach.js';
-import { BOARD, board, missedDays } from './streak.js';
+import { buildGoal, dayProblems, daysBetween, goalDate, goalNeedsUpdate, ownGoal, settingsProblems, sum } from './supabase/functions/plan/coach.js';
+import { BOARD, board, lately, missedDays } from './streak.js';
 
 // The publishable key is meant to be public. Row Level Security protects the data.
 const db = window.supabase.createClient('https://wenikctmqauntkixrgys.supabase.co', 'sb_publishable_2-wDdDYGKKtjJwuTNxLFTQ_OrBN9geu');
@@ -11,7 +11,7 @@ const tabs = document.getElementById('tabs');
 const corners = document.getElementById('corners');
 const message = document.getElementById('message');
 const notice = document.getElementById('notice');
-const REST = 90; // seconds between two sets
+const REST = 90; // seconds between two sets, for lists made before the AI chose the rest
 const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 let tab = 'today';
 let shownDate;
@@ -153,16 +153,19 @@ function calm(on) {
 // Once a day, when the app is first opened
 function dailyBoard() {
   const date = today();
-  if (tabs.hidden || localStorage.getItem('board-seen') === date) return;
-  localStorage.setItem('board-seen', date);
+  const seen = `${date} ${store.user}`;
+  if (tabs.hidden || localStorage.getItem('board-seen') === seen) return;
+  localStorage.setItem('board-seen', seen);
   document.querySelector('.bubble')?.remove();
   const { settings, workouts } = store;
   const start = settings.created_at ? todayIn(settings.timezone, new Date(settings.created_at)) : workouts.at(-1)?.workout_date ?? date;
   const b = board({ start, today: date, workoutDays: settings.workout_days, workouts });
+  const recent = lately({ today: date, workoutDays: settings.workout_days, workouts });
   const missed = b.tiles.filter((t) => t.state === 'missed').length;
   const bubble = h('section', { class: 'bubble', 'aria-label': 'Your 35 days' },
     h('div', { class: 'plan' }, h('h2', {}, `Day ${b.day} of ${BOARD}`), h('button', { type: 'button', class: 'close', 'aria-label': 'Close', onclick: () => bubble.remove() }, sign(false))),
-    h('p', {}, b.inARow ? `${b.inARow} ${unitWord(b.inARow, 'workouts')} in a row. Keep it going.` : 'Finish a workout to start your streak.'),
+    h('p', {}, !recent.of ? 'Your first workout starts it.' : recent.of === 1 ? (recent.did ? 'You did your first workout.' : 'Today is a good day to start again.')
+      : `You did ${recent.did} of your last ${recent.of} workouts.${b.inARow > 1 ? ` ${b.inARow} in a row right now.` : ''}`),
     h('div', { class: 'tiles', role: 'img', 'aria-label': `${b.tiles.filter((t) => t.state === 'done').length} done, ${missed} missed` },
       b.tiles.map((t, i) => h('i', { class: `tile ${t.state === 'rest' ? 'off' : t.state}${i === BOARD - 1 ? ' gold' : ''}${t.date === date ? ' now' : ''}` }, h('b', {}, i + 1),
         i === BOARD - 1 ? medal() : ['done', 'missed'].includes(t.state) && sign(t.state === 'done')))),
@@ -173,6 +176,7 @@ function dailyBoard() {
 // ---- Data ----
 // The screens read this copy on the phone, so they work offline. sync() sends what is new and gets the latest.
 const STORE = 'workout-data';
+const KEPT = 100; // workouts kept on the phone
 const TOKEN = 'sb-wenikctmqauntkixrgys-auth-token';
 let store = JSON.parse(localStorage.getItem(STORE) ?? 'null');
 let reachable = true;
@@ -210,7 +214,7 @@ async function exchange() {
   const [settings, exercises, workouts, events, goal] = await Promise.all([
     ok(db.from('settings').select('*').single()),
     ok(db.from('exercises').select('*').eq('active', true).order('position')),
-    ok(db.from('workouts').select('*, workout_sets(*)').order('workout_date', { ascending: false }).limit(100)),
+    ok(db.from('workouts').select('*, workout_sets(*)').order('workout_date', { ascending: false }).limit(KEPT)),
     ok(db.from('progress_events').select('*').order('event_date')),
     ok(db.from('goals').select('*').maybeSingle()),
   ]);
@@ -224,13 +228,14 @@ async function exchange() {
 
 // Only what is visible, so a background sync never redraws the screen for nothing
 const visible = () => JSON.stringify([store.settings, store.exercises, store.events.length, store.goal?.updated_at, store.workouts.map((w) =>
-  [w.workout_date, w.status, w.reason, w.pending && 1, groups(w).map((g) => g.map((s) => [s.planned, s.actual]))])]);
+  [w.workout_date, w.status, w.reason, w.pending && 1, groups(w).map((g) => g.map((s) => [s.planned, s.actual, s.rest]))])]);
 
 async function refresh() {
   const before = visible();
   if (await sync()) askLater();
   if (!store || tabs.hidden || tab === 'settings' || visible() === before) return;
   if (tab === 'today' && view.querySelector('.tick[aria-pressed="true"], .step, .energy')) return; // busy
+  if (view.querySelector('.goal-form')) return;
   show(tab, false);
 }
 
@@ -305,13 +310,29 @@ const inTotal = (w) => {
 };
 const planRow = (sets, field) => h('div', { class: 'item plan' }, thumb(sets[0].exercise_name), h('h2', {}, sets[0].exercise_name), h('span', { class: 'words' }, inWords(sets.map((s) => s[field]), sets[0].unit)));
 
-// One tap on a number makes the list
+// A slider from 0 to 10 with its number and word above it
+function slider({ value, words, label, ends, kind, onchange }) {
+  const big = h('b'), word = h('span');
+  const input = h('input', { type: 'range', min: 0, max: 10, step: 1, value, 'aria-label': label, class: kind });
+  const paint = () => {
+    big.textContent = input.value;
+    word.textContent = words(Number(input.value));
+    input.setAttribute('aria-valuetext', `${input.value} out of 10, ${word.textContent}`);
+  };
+  input.addEventListener('input', () => { paint(); onchange?.(Number(input.value)); });
+  paint();
+  return { el: h('div', { class: 'slider' }, h('p', { class: 'reading' }, big, word), input, h('div', { class: 'ends' }, ends.map((e) => h('small', {}, e)))), input };
+}
+const energyWord = (n) => (n === 0 ? 'Rest day' : n <= 2 ? 'Very low' : n <= 4 ? 'Low' : n <= 7 ? 'Normal' : 'Great');
+const effortWord = (n) => (n <= 3 ? 'Easy' : n <= 6 ? 'Okay' : n <= 8 ? 'Hard' : 'Too hard');
+
+// Set to 6, so most days it is one tap
 function checkIn(previous) {
   const note = h('input', { maxlength: 300, placeholder: 'For example: sore shoulder', value: previous?.note ?? '' });
-  return [weekRow(), h('h1', {}, 'How is your energy?'), h('p', { class: 'quiet' }, 'Tap a number and your list fits how you feel. 0 is a rest day, 10 is your best.'),
+  const energy = slider({ value: previous?.energy ?? 6, words: energyWord, label: 'Energy', ends: ['Not feeling it', 'Ready to go'], kind: 'energy' });
+  return [weekRow(), h('h1', {}, 'How is your energy?'), h('p', { class: 'quiet' }, 'Body and mood together. Your list fits what you choose.'), energy.el,
     h('label', {}, 'Anything sore? (optional)', note),
-    h('div', { class: 'energy' }, Array.from({ length: 11 }, (_, n) =>
-      button(String(n), () => getPlan({ energy: n, note: note.value.trim() }), { 'aria-pressed': String(n === previous?.energy) })))];
+    button('Make my list', () => getPlan({ energy: Number(energy.input.value), note: note.value.trim() }), { class: 'main' })];
 }
 
 async function getPlan(input) {
@@ -348,7 +369,7 @@ async function askLater() {
 
 // ---- The list ----
 // Ticks stay on the phone until the workout is finished, so every tap can be undone.
-const ticksKey = (date) => 'ticks-' + date;
+const ticksKey = (date) => `ticks-${store.user}-${date}`;
 const readTicks = (date) => ({ done: {}, reps: {}, rest: null, ...JSON.parse(localStorage.getItem(ticksKey(date)) ?? '{}') });
 const setId = (s) => `${s.exercise_id}-${s.set_no}`;
 const clockText = (seconds) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
@@ -370,11 +391,11 @@ function bar(done, all, label = 'Sets done') {
   return { el, set };
 }
 
-function finish(date) {
+function finish(date, effort = null) {
   const w = store?.workouts.find((x) => x.workout_date === date);
   if (!w || w.status === 'done') return;
   const t = readTicks(date);
-  putWorkout({ ...w, status: 'done', completed_at: new Date().toISOString(),
+  putWorkout({ ...w, status: 'done', completed_at: new Date().toISOString(), effort: t.effort ?? effort,
     workout_sets: w.workout_sets.map((s) => ({ ...s, actual: t.done[setId(s)] ? t.reps[setId(s)] ?? s.planned : 0 })) });
   localStorage.removeItem(ticksKey(date));
 }
@@ -401,29 +422,32 @@ function todoScreen(w, editing = false) {
   const done = button('Done', async () => {
     if (count() < w.workout_sets.length && !sure) { sure = true; paint(); return; }
     const all = count() === w.workout_sets.length;
-    finish(date);
+    finish(date, 5);
     show('today');
     if (all) celebrate(store.workouts.find((x) => x.workout_date === date));
     refresh();
   }, { class: 'main' });
 
+  const effort = slider({ value: t.effort ?? 5, words: effortWord, label: 'How hard was it', ends: ['Easy', 'Too hard'], kind: 'effort', onchange: (n) => { t.effort = n; save(); } });
+  const ending = h('div', { class: 'ending' }, h('h2', {}, 'How hard was it?'), effort.el, done);
+
   const paint = () => {
     for (const [s, box] of boxes) box.setAttribute('aria-pressed', String(!!t.done[setId(s)]));
     progress.set(count());
     done.textContent = sure ? `Save ${count()} of ${w.workout_sets.length} sets?` : 'Done';
-    done.hidden = editing || !count();
+    ending.hidden = editing || !count();
     lower.replaceChildren(
       h('button', { type: 'button', class: 'link', onclick: () => redraw(!editing) }, editing ? 'Finished changing' : 'Did a different number?'),
       ...(w.status === 'planned' && !count() && !editing ? [button('Change energy', async () => { stopClock(); view.replaceChildren(...checkIn(w)); }, { class: 'link' })] : []));
   };
   const paintRest = () => {
     const left = t.rest ? Math.max(0, Math.ceil((t.rest.until - Date.now()) / 1000)) : null;
-    for (const [id, el] of rests) {
+    for (const [id, { el, long }] of rests) {
       const on = t.rest?.id === id;
       el.classList.toggle('on', on);
-      el.firstChild.textContent = on && left ? (Math.floor((REST - left) / 4) % 2 ? 'Breathe out' : 'Breathe in') : 'Rest';
+      el.firstChild.textContent = on && left ? (Math.floor(Math.max(0, long - left) / 4) % 2 ? 'Breathe out' : 'Breathe in') : 'Rest';
       el.classList.toggle('breathing', !!(on && left));
-      el.lastChild.textContent = !on ? clockText(REST) : left ? clockText(left) : 'Go';
+      el.lastChild.textContent = !on ? clockText(long) : left ? clockText(left) : 'Go';
     }
     calm(!!left);
     if (left === 0 && !t.rest.rung) { t.rest.rung = true; save(); navigator.vibrate?.(300); }
@@ -443,7 +467,7 @@ function todoScreen(w, editing = false) {
     sure = false;
     if (t.done[id]) { delete t.done[id]; t.rest = null; } else {
       t.done[id] = true;
-      t.rest = next && !t.done[setId(next)] ? { id, until: Date.now() + REST * 1000 } : null;
+      t.rest = next && !t.done[setId(next)] ? { id, until: Date.now() + (s.rest ?? REST) * 1000 } : null;
     }
     save();
     if (w.status === 'planned') { w = { ...w, status: 'started' }; putWorkout(w); refresh(); }
@@ -467,17 +491,30 @@ function todoScreen(w, editing = false) {
       boxes.set(s, box);
       if (i === g.length - 1) return [box];
       const rest = h('div', { class: 'rest' }, h('small', {}, 'Rest'), h('span'));
-      rests.set(setId(s), rest);
+      rests.set(setId(s), { el: rest, long: s.rest ?? REST });
       return [box, rest];
     }))));
   paint();
   if (!editing) runRest();
   return [progress.el, weekRow(), h('h1', {}, 'Today'), h('p', { class: 'quiet' }, w.reason),
-    w.skipped.length > 0 && h('p', { class: 'quiet' }, `Skipped today: ${w.skipped.join(', ')}.`), ...rows, done, lower];
+    w.skipped.length > 0 && h('p', { class: 'quiet' }, `Skipped today: ${w.skipped.join(', ')}.`), ...rows, ending, lower];
+}
+
+// The phone keeps the latest 100 workouts. Older ones are fetched when asked for.
+let older = [];
+let oldest = false;
+async function showOlder() {
+  if (!navigator.onLine) throw new Error('Older workouts need internet.');
+  const last = [...store.workouts, ...older].at(-1).workout_date;
+  const page = await ok(db.from('workouts').select('*, workout_sets(*)').lt('workout_date', last).order('workout_date', { ascending: false }).limit(KEPT));
+  older.push(...page);
+  oldest = page.length < KEPT;
+  show('history', false);
 }
 
 function historyScreen() {
-  const { workouts, settings } = store;
+  const { settings } = store;
+  const workouts = [...store.workouts, ...older.filter((o) => !store.workouts.some((w) => w.workout_date === o.workout_date))];
   if (!workouts.length) return [h('h1', {}, 'History'), h('p', {}, 'Your workouts will show here.')];
   const status = { rest: 'Rest day', planned: 'Not started', started: 'Not finished' };
   const missed = missedDays({ today: today(), workoutDays: settings.workout_days, workouts }).map((date) => ({ workout_date: date, missed: true }));
@@ -487,16 +524,17 @@ function historyScreen() {
     const mark = done || (w.status !== 'rest' && w.workout_date < today());
     return h('div', { class: 'plan date' }, h('h2', {}, niceDate(w.workout_date)), mark && badge(done));
   };
+  const more = !oldest && store.workouts.length >= KEPT && h('p', {}, button('Show older workouts', showOlder));
   return [h('h1', {}, 'History'), ...days.map((w) => w.missed ? h('div', { class: 'item' }, title(w), h('p', { class: 'quiet' }, 'Missed.')) : h('div', { class: 'item' },
     title(w),
-    h('p', { class: 'quiet' }, [`Energy ${w.energy} out of 10`, w.note, status[w.status], w.pending && 'Saved on this phone'].filter(Boolean).join('. ') + '.'),
+    h('p', { class: 'quiet' }, [`Energy ${w.energy} out of 10`, w.effort != null && `Felt ${effortWord(w.effort).toLowerCase()}, ${w.effort} out of 10`, w.note, status[w.status], w.pending && 'Saved on this phone'].filter(Boolean).join('. ') + '.'),
     groups(w).map((g) => {
       const plan = inWords(g.map((s) => s.planned), g[0].unit);
       const did = inWords(g.map((s) => s.actual), g[0].unit);
       return h('p', { class: 'did' }, h('strong', {}, g[0].exercise_name), h('br'),
         w.status !== 'done' ? `Planned ${plan}` : did === plan ? `Did ${did}` : `Did ${did}. Planned ${plan}`, '.');
     }),
-    sureButton('Delete', 'Delete this day for good?', () => deleteDay(w.workout_date), { class: 'link danger', 'aria-label': null })))];
+    sureButton('Delete', 'Delete this day for good?', () => deleteDay(w.workout_date), { class: 'link danger', 'aria-label': null }))), more];
 }
 
 async function deleteDay(date) {
@@ -504,6 +542,7 @@ async function deleteDay(date) {
   while (running) await running.catch(() => {});
   await ok(db.rpc('delete_workout', { p_date: date }));
   store.workouts = store.workouts.filter((w) => w.workout_date !== date);
+  older = older.filter((w) => w.workout_date !== date);
   localStorage.removeItem(ticksKey(date));
   keep();
   await sync();
@@ -536,39 +575,83 @@ function goalScreen() {
   const waiting = !saved || items.some((i) => !known(i));
   askGoal();
 
-  const added = sum(items.map((i) => Math.min(sum(i.goal), Math.max(sum(i.start), sum(i.exercise.targets))) - sum(i.start)));
-  const all = sum(items.map((i) => sum(i.goal) - sum(i.start)));
-  const next = addMonths(date, 1) < goal.end_date ? addMonths(date, 1) : goal.end_date;
-  const cell = (name, numbers, unit) => h('div', {}, h('small', {}, name), h('b', {}, inWords(numbers, unit)));
-  const month = new Date(goal.end_date + 'T00:00:00Z').toLocaleDateString('en-ZA', { timeZone: 'UTC', month: 'long' });
+  const added = sum(items.map((i) => Math.max(0, Math.min(sum(i.goal), sum(i.exercise.targets)) - sum(i.start))));
+  const all = sum(items.map((i) => Math.max(0, sum(i.goal) - sum(i.start))));
 
   return [bar(added, all || 1, 'Reps added towards your goal').el, h('h1', {}, 'End goal'),
-    h('p', { class: 'quiet' }, `By ${niceDate(goal.end_date)}. ${added} of ${all} extra reps so far.`),
+    h('p', { class: 'quiet' }, `${added} of ${all} extra reps so far.`),
     h('p', {}, !waiting ? saved.note : goalAsking ? 'The AI is working out your six months…'
       : navigator.onLine ? 'This is a rough start. The AI will try again next time you open the app.'
         : 'This is a rough start. The AI needs internet to work out your real plan.'),
     ...items.map((i) => {
-      const now = i.exercise.targets;
-      const extra = sum(i.goal) - sum(i.start);
-      const part = daysBetween(i.since, next) / Math.max(1, daysBetween(i.since, goal.end_date));
-      const soon = withExtra(i.start, Math.round(extra * Math.min(1, part)));
+      const { unit, targets: now, name } = i.exercise;
       const steps = events.filter((p) => p.exercise_id === i.exercise.id && p.event_date >= i.since);
-      return h('div', { class: 'item' }, h('div', { class: 'plan' }, thumb(i.exercise.name), h('h2', {}, i.exercise.name)),
-        chart(i.since, goal.end_date, [[i.since, sum(i.start)], ...steps.map((p) => [p.event_date, sum(p.new_targets)]), [date, sum(now)]], [[i.since, sum(i.start)], [goal.end_date, sum(i.goal)]],
-          `${i.exercise.name}: ${sum(now)} ${i.exercise.unit} now, goal ${sum(i.goal)}`),
-        h('div', { class: 'cells' }, cell('Now', now, i.exercise.unit), cell('In a month', sum(soon) > sum(now) ? soon : now, i.exercise.unit), cell(`By ${month}`, i.goal, i.exercise.unit)),
-        h('p', { class: 'quiet' }, waiting ? '' : String(i.estimate) === String(i.goal) ? 'AI estimate: on track.' : `AI estimate at your pace: ${inWords(i.estimate, i.exercise.unit)} by ${month}.`));
+      const reached = now.every((n, x) => n >= i.goal[x]);
+      const when = goalDate({ now, estimate: i.estimate, goal: i.goal, today: date, end: goal.end_date });
+      const monthOf = (d) => new Date(d + 'T00:00:00Z').toLocaleDateString('en-ZA', { timeZone: 'UTC', month: 'long', year: 'numeric' });
+      const line = reached ? 'You reached this goal.' : waiting ? '' : when ? `AI estimate: you get there around ${monthOf(when)}.` : 'AI estimate: this one takes more than three years, so a smaller goal first may feel better.';
+      const foot = h('div');
+      const closed = () => foot.replaceChildren(h('p', { class: 'quiet' }, line), ...(waiting ? [] : [h('button', { type: 'button', class: 'link', onclick: opened }, reached ? 'Set a new goal' : 'Change goal')]));
+      const opened = () => {
+        const input = h('input', { type: 'number', inputmode: 'numeric', min: 1, max: 1000, value: Math.max(...i.goal) });
+        foot.replaceChildren(h('form', { class: 'goal-form', onsubmit: act(() => saveGoal(i, Number(input.value))) },
+          h('label', {}, `${unit === 'reps' ? 'Reps' : 'Minutes'} you want in every set`, input),
+          h('div', { class: 'row' }, h('button', { type: 'button', onclick: closed }, 'Cancel'), h('button', { class: 'main' }, 'Save goal'))));
+        input.focus();
+      };
+      closed();
+      return h('div', { class: 'item' }, h('div', { class: 'plan' }, thumb(name), h('h2', {}, name)),
+        chart({ from: i.since, today: date, to: goal.end_date, start: i.start, now, goal: i.goal, estimate: i.estimate, unit, name,
+          steps: steps.map((p) => [p.event_date, sum(p.new_targets)]) }), foot);
     })];
 }
 
-// Solid line: what you did. Dashed line: the plan.
-function chart(from, to, real, plan, label) {
-  const values = [...real, ...plan].map((p) => p[1]);
-  const low = Math.min(...values), range = Math.max(...values) - low || 1, days = Math.max(1, daysBetween(from, to));
-  const points = (line) => line.map(([d, v]) => `${Math.min(100, (daysBetween(from, d) / days) * 100)},${36 - ((v - low) / range) * 32}`).join(' ');
-  const make = (tag, props) => { const el = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const k in props) el.setAttribute(k, props[k]); return el; };
-  const svg = make('svg', { class: 'chart', viewBox: '0 0 100 40', preserveAspectRatio: 'none', role: 'img', 'aria-label': label });
-  svg.append(make('polyline', { class: 'dashed', points: points(plan) }), make('polyline', { points: points(real) }));
+async function saveGoal(item, reps) {
+  if (!Number.isInteger(reps) || reps < 1 || reps > 1000) throw new Error('Use a whole number from 1 to 1000.');
+  if (!navigator.onLine) throw new Error('Changing a goal needs internet.');
+  const now = item.exercise.targets;
+  if (now.every((n) => n >= reps)) throw new Error(`You already do ${inWords(now, item.exercise.unit)}. Pick a higher number.`);
+  const latest = await ok(db.from('goals').select('*').single());
+  const items = latest.items.map((i) => (i.exercise_id === item.exercise_id ? { ...i, goal: ownGoal(i.start, reps), own: true } : i));
+  await ok(db.from('goals').update({ items }).eq('user_id', latest.user_id));
+  store.goal = { ...latest, items };
+  keep();
+  show('goal', false);
+  say('Goal saved.');
+}
+
+// Where you started, where you stand and where you will be, written on the picture itself.
+// Green is what you did. The dotted line is the AI estimate. The gold line is the goal.
+function chart({ from, today: date, to, start, now, goal, estimate, unit, name, steps }) {
+  const W = 340, H = 232, L = 12, R = 328, top = 46, base = 132;
+  const total = [sum(start), sum(now), sum(goal), sum(estimate), ...steps.map((s) => s[1])];
+  const low = Math.min(...total), high = Math.max(...total);
+  const x = (d) => L + Math.min(1, Math.max(0, daysBetween(from, d) / Math.max(1, daysBetween(from, to)))) * (R - L);
+  const y = (v) => base - ((v - low) / (high - low || 1)) * (base - top);
+  const make = (tag, props, text) => { const el = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const k in props) el.setAttribute(k, props[k]); if (text) el.textContent = text; return el; };
+  const month = (d) => new Date(d + 'T00:00:00Z').toLocaleDateString('en-ZA', { timeZone: 'UTC', month: 'long' });
+  const nowX = x(date), nowY = y(sum(now)), endY = y(sum(estimate)), goalY = y(sum(goal));
+  const real = [[L, y(sum(start))], ...steps.map(([d, v]) => [x(d), y(v)]), [nowX, nowY]];
+  const svg = make('svg', { class: 'chart', viewBox: `0 0 ${W} ${H}`, role: 'img',
+    'aria-label': `${name}. Now ${inWords(now, unit)}. By ${month(to)} about ${inWords(estimate, unit)}. Goal ${inWords(goal, unit)}.` });
+  const nearEnd = nowX > 190;
+  svg.append(
+    make('line', { class: 'goal-line', x1: L, y1: goalY, x2: R - 24, y2: goalY }),
+    make('text', { class: 'goal-text', x: L, y: goalY - 12 }, `Goal: ${inWords(goal, unit)}`),
+    make('polyline', { class: 'dashed', points: `${nowX},${nowY} ${R},${endY}` }),
+    make('polyline', { points: real.map((p) => p.join(',')).join(' ') }),
+    make('circle', { class: 'end', cx: R, cy: endY, r: 5 }),
+    make('circle', { class: 'now', cx: nowX, cy: nowY, r: 7 }));
+  const nowText = { x: nearEnd ? Math.min(nowX, R) : Math.max(L, nowX - 7), 'text-anchor': nearEnd ? 'end' : 'start' };
+  svg.append(make('text', { class: 'strong', ...nowText, y: nowY + 26 }, 'You now'), make('text', { ...nowText, y: nowY + 44 }, inWords(now, unit)));
+  // The two ends of the time line: where you started and where you will be
+  const foot = (at, anchor, title, words) => svg.append(make('text', { class: 'strong', x: at, y: H - 26, 'text-anchor': anchor }, title), make('text', { x: at, y: H - 8, 'text-anchor': anchor }, words));
+  svg.append(make('line', { class: 'drop', x1: R, y1: endY + 10, x2: R, y2: H - 44 }));
+  if (from < date) foot(L, 'start', month(from), inWords(start, unit));
+  foot(R, 'end', `You in ${month(to)}`, inWords(estimate, unit));
+  const star = medal();
+  for (const [k, v] of Object.entries({ x: R - 18, y: goalY - 32, width: 28, height: 33 })) star.setAttribute(k, v);
+  svg.append(star);
   return svg;
 }
 
@@ -638,6 +721,8 @@ async function signOut() {
   await db.auth.signOut({ scope: 'local' });
   localStorage.removeItem(STORE);
   store = null;
+  older = [];
+  oldest = false;
 }
 
 async function exportData() {
@@ -668,8 +753,18 @@ document.addEventListener('visibilitychange', () => {
 });
 for (const event of ['online', 'offline']) window.addEventListener(event, () => { showNotice(); if (!tabs.hidden) refresh(); });
 
+// Ticks saved before they had a name on them belong to the person already on this phone
+function nameTicks() {
+  for (const key of Object.keys(localStorage).filter((k) => /^ticks-\d{4}-\d\d-\d\d$/.test(k))) {
+    localStorage.setItem(ticksKey(key.slice(6)), localStorage.getItem(key));
+    localStorage.removeItem(key);
+  }
+}
+
 function enter(id) {
   signedInAs = id;
+  if (store?.user === id) nameTicks();
+  if (store?.user !== id) older = [];
   if (store?.user !== id) store = { user: id, settings: null, exercises: [], workouts: [], events: [], goal: null };
   tabs.hidden = corners.hidden = false;
   if (store.settings) { closeOldDays(); show('today'); }

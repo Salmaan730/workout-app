@@ -7,6 +7,8 @@ const MONTH = 30.44;
 export const daysBetween = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / DAY);
 export const sum = (list) => list.reduce((a, b) => a + b, 0);
 
+const average = (list) => (list.length ? Math.round(sum(list) / list.length) : null);
+
 export function addMonths(date, n) {
   const d = new Date(date + 'T00:00:00Z');
   const day = d.getUTCDate();
@@ -33,6 +35,18 @@ export function limitMonths(months) {
   return months.map((n, i) => (before = Math.min(mostExtra(i + 1), Math.max(before, n))));
 }
 
+export const ownGoal = (targets, reps) => targets.map(() => reps);
+
+// The day a goal is reached at the estimated pace. null when that is years away or there is no pace.
+export function goalDate({ now, estimate, goal, today, end }) {
+  const left = Math.max(1, daysBetween(today, end));
+  const missing = sum(goal.map((g, i) => Math.max(0, g - now[i])));
+  const perDay = (sum(estimate) - sum(now)) / left;
+  if (!missing) return today;
+  const days = Math.ceil(missing / perDay);
+  return perDay > 0 && days <= 1100 ? addDays(today, days) : null;
+}
+
 const ROUGH = [2, 3, 5, 6, 8, 9]; // used until the AI has answered
 
 // Extra reps by the end date, read off a six month estimate that starts today
@@ -50,8 +64,10 @@ export function buildGoal(old, exercises, today, estimates = new Map(), note = '
   const end_date = fresh ? addMonths(today, 6) : old.end_date;
   const items = exercises.map((e) => {
     const months = estimates.get(e.id) ?? ROUGH;
-    const kept = !fresh && old.items.find((i) => i.exercise_id === e.id && i.start.length === e.targets.length);
-    const item = kept || { exercise_id: e.id, since: today, start: e.targets, goal: withExtra(e.targets, extraByEnd(months, today, end_date)) };
+    const before = old?.items.find((i) => i.exercise_id === e.id);
+    const same = !fresh && before?.start.length === e.targets.length;
+    // A goal the person set stays until they change it, also in the next six months or with another number of sets
+    const item = same ? before : before?.own ? { exercise_id: e.id, since: today, start: e.targets, goal: ownGoal(e.targets, before.goal[0]), own: true } : { exercise_id: e.id, since: today, start: e.targets, goal: withExtra(e.targets, extraByEnd(months, today, end_date)) };
     return { ...item, estimate: withExtra(e.targets, extraByEnd(months, today, end_date)) };
   });
   return { start_date, end_date, items, note };
@@ -73,7 +89,7 @@ export async function makeGoal(db, askAI) {
   const [settings, exercises, workouts, old, events] = await Promise.all([
     ok(db.from('settings').select('workout_days, timezone').single()),
     ok(db.from('exercises').select('id, name, unit, targets, position').eq('active', true).order('position')),
-    ok(db.from('workouts').select('workout_date, energy, status, workout_sets(exercise_id, planned, actual)').order('workout_date', { ascending: false }).limit(40)),
+    ok(db.from('workouts').select('workout_date, energy, status, effort, workout_sets(exercise_id, planned, actual)').order('workout_date', { ascending: false }).limit(40)),
     ok(db.from('goals').select('*').maybeSingle()),
     ok(db.from('progress_events').select('exercise_id, event_date')),
   ]);
@@ -86,12 +102,13 @@ export async function makeGoal(db, askAI) {
     most_extra_reps_by_month: [1, 2, 3, 4, 5, 6].map(mostExtra),
     last_8_weeks: {
       workouts_done: done.length,
-      average_energy: done.length ? Math.round(sum(done.map((w) => w.energy)) / done.length) : null,
+      average_how_hard_0_easy_10_too_hard: average(done.map((w) => w.effort).filter((n) => n != null)),
+      average_energy: average(done.map((w) => w.energy)),
     },
     exercises: exercises.map((e, i) => {
       const sets = done.flatMap((w) => w.workout_sets).filter((s) => s.exercise_id === e.id);
       return {
-        number: i + 1, name: e.name, unit: e.unit, reps_now: e.targets,
+        number: i + 1, name: e.name, unit: e.unit, reps_now: e.targets, persons_goal: old?.items.find((i) => i.exercise_id === e.id && i.own)?.goal ?? null,
         sets_finished: sets.filter((s) => s.actual >= s.planned).length, sets_planned: sets.length,
         times_it_went_up: events.filter((g) => g.exercise_id === e.id).length,
       };

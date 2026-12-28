@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { addMonths, buildGoal, dayProblems, extraByEnd, goalNeedsUpdate, limitMonths, makeGoal, settingsProblems, withExtra } from '../supabase/functions/plan/coach.js';
+import { addMonths, buildGoal, dayProblems, extraByEnd, goalDate, goalNeedsUpdate, limitMonths, makeGoal, ownGoal, settingsProblems, withExtra } from '../supabase/functions/plan/coach.js';
 
 const EX = [{ id: 'a', name: 'Pushups', targets: [6, 6] }, { id: 'b', name: 'Pullups', targets: [1, 1] }];
 
@@ -54,4 +54,18 @@ test('advice on settings', () => {
   assert.deepEqual(settingsProblems(before, { days: [5, 3, 1], exercises: EX }), []);
   assert.deepEqual(settingsProblems(before, { days: [1, 3], exercises: [{ ...EX[0], targets: [5, 5] }, { name: 'New', targets: [9] }] }), []);
   assert.equal(settingsProblems(before, { days: [1, 2], exercises: [{ ...EX[0], targets: [7, 6] }, { ...EX[1], targets: [1, 1, 1] }] }).length, 3);
+});
+
+test('a goal the person sets stays, and the date is honest', () => {
+  const start = buildGoal(null, EX, '2026-12-28');
+  const own = { ...start, updated_at: '2026-12-28T10:00:00Z', items: start.items.map((i) => (i.exercise_id === 'a' ? { ...i, goal: ownGoal(i.start, 20), own: true } : i)) };
+  assert.deepEqual(buildGoal(own, EX, '2027-02-01').items[0].goal, [20, 20]);
+  const next = buildGoal(own, [{ ...EX[0], targets: [9, 9, 9] }, EX[1]], '2027-06-28').items[0];
+  assert.deepEqual([next.goal, next.own, next.since], [[20, 20, 20], true, '2027-06-28']);
+  const at = (goal, estimate) => goalDate({ now: [6, 6], goal, estimate, today: '2026-12-28', end: '2027-06-28' });
+  assert.equal(at([9, 9], [9, 9]), '2027-06-28');
+  assert.equal(at([12, 12], [9, 9]), '2027-12-27');
+  assert.equal(at([6, 6], [9, 9]), '2026-12-28');
+  assert.equal(at([500, 500], [9, 9]), null);
+  assert.equal(at([9, 9], [6, 6]), null);
 });

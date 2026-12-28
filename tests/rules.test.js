@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { addDays, bandFor, checkAnswer, isoDay, nextWorkoutDate, painSkips, setsFor, todayIn } from '../supabase/functions/plan/rules.js';
+import { addDays, bandFor, checkAnswer, isoDay, limitRest, nextWorkoutDate, painSkips, restFor, setsFor, todayIn } from '../supabase/functions/plan/rules.js';
 import { buildPlan, makePlan } from '../supabase/functions/plan/planner.js';
 
 const EX = [['Pullups', [1, 1]], ['Pushups', [6, 6]], ['Squats', [12, 12]], ['Hanging leg raises', [6, 6]]]
@@ -113,4 +113,32 @@ test('works from the phone copy with no database', async () => {
   assert.equal(plan.status, 'planned');
   assert.equal(plan.workout_sets.length, 8);
   assert.match(plan.reason, /Last time you did 6 in total, today is 34/);
+});
+
+test('tiredness never skips an exercise, unclear complaints may', () => {
+  const skipped = (note) => checkAnswer({ exercises: EX.map((e, i) => ({ number: i + 1, skip: i === 0, reps: i ? setsFor(e.targets, 2) : [], rest_seconds: 90 })), bonus_exercise: 0, reason: 'x' }, EX, 2, note).skip.size;
+  for (const note of ['I feel tired', 'legs are tired', 'my shoulder is not sore', 'did not sleep', '']) assert.throws(() => skipped(note), /without pain/, note);
+  for (const note of ['my shoulder feels unstable', 'my back is tight', 'something wrong with my elbow', 'tired, and my knee hurts']) assert.equal(skipped(note), 1, note);
+  assert.ok(painSkips('my back is tight', EX).size > 0);
+  assert.ok(painSkips('shoulder feels unstable', EX).size > 0);
+  assert.equal(painSkips('I feel tired', EX).size, 0);
+});
+
+test('rest fits the exercise and the AI stays inside the limits', () => {
+  const pull = restFor({ name: 'Pullups', targets: [1, 1], unit: 'reps' }), squat = restFor({ name: 'Squats', targets: [12, 12], unit: 'reps' });
+  assert.equal(pull.usual, 120);
+  assert.equal(squat.usual, 90);
+  assert.equal(restFor({ name: 'Plank', targets: [1], unit: 'minutes' }).usual, 60);
+  assert.equal(restFor({ name: 'Squats', targets: [12, 12], unit: 'reps' }, { effort: 9 }).usual, 120);
+  assert.equal(limitRest(9999, squat), 150);
+  assert.equal(limitRest(0, pull), 90);
+  assert.equal(limitRest(100, squat), 105);
+  for (const bad of [undefined, null, 'x', NaN]) assert.equal(limitRest(bad, squat), 90);
+});
+
+test('a trial plan saves nothing', async () => {
+  const rows = { settings: { workout_days: [], timezone: 'Africa/Johannesburg' }, exercises: EX.map((e, i) => ({ ...e, position: i + 1 })), workouts: [] };
+  const db = { from: (t) => { const q = { then: (f, r) => Promise.resolve({ data: rows[t], error: null }).then(f, r) }; for (const m of ['select', 'eq', 'order', 'limit', 'single']) q[m] = () => q; return q; }, rpc: () => assert.fail('saved') };
+  const plan = await makePlan(db, { energy: 6, note: '' }, async (c) => ({ exercises: c.exercises.map((e) => ({ number: e.number, skip: false, reps: e.allowed_today, rest_seconds: 999 })), bonus_exercise: 0, reason: 'x' }), true);
+  assert.deepEqual(plan.workout_sets.filter((s) => s.set_no === 1).map((s) => s.rest), [180, 150, 150, 180]);
 });

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { board, missedDays } from '../streak.js';
+import { board, lately, missedDays } from '../streak.js';
 
 const w = (workout_date, status = 'done') => ({ workout_date, status });
 const states = (b, n) => b.tiles.slice(0, n).map((t) => t.state).join(' ');
@@ -31,4 +31,11 @@ test('missed days are listed for History, never today or before the first workou
   assert.deepEqual(at([w('2026-12-28'), w('2027-01-01', 'planned')]), ['2026-12-30']);
   assert.deepEqual(at([w('2026-12-30')]), ['2027-01-01']);
   assert.deepEqual(at([]), []);
+});
+
+test('how many of the last planned workouts were done', () => {
+  const at = (workouts) => lately({ today: '2027-01-04', workoutDays: [1, 3, 5], workouts });
+  assert.deepEqual(at([]), { did: 0, of: 0 });
+  assert.deepEqual(at([w('2026-12-28'), w('2027-01-01', 'planned'), w('2027-01-04', 'started')]), { did: 1, of: 3 });
+  assert.deepEqual(at([w('2026-11-30'), w('2027-01-04')]), { did: 1, of: 10 });
 });

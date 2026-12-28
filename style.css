@@ -230,31 +230,93 @@ button:focus:not(:focus-visible) {
    ENERGY SELECTION
    ============================== */
 
-.energy {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 9px;
-  margin: 24px 0;
+/* Red is low or too hard, blue is ready or easy */
+.slider {
+  margin: 20px 0 24px;
 }
 
-.energy button {
-  min-width: 0;
-  min-height: 58px;
-  padding: 0;
-  border: 1px solid var(--grey-300);
-  border-radius: 11px;
-  background: var(--grey-100);
+.slider .reading {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  margin: 0 0 6px;
   color: var(--black);
-  font-size: 21px;
-  font-weight: 750;
-  font-variant-numeric: tabular-nums;
-  letter-spacing: -0.04em;
+  font-size: 22px;
+  font-weight: 700;
 }
 
-.energy button[aria-pressed="true"] {
-  background: var(--black);
-  color: var(--white);
-  border-color: var(--black);
+.reading b {
+  font-size: 52px;
+  font-weight: 800;
+  line-height: 1;
+  letter-spacing: -0.04em;
+  font-variant-numeric: tabular-nums;
+}
+
+input[type="range"] {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 100%;
+  height: 48px;
+  min-height: 48px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type="range"]::-webkit-slider-runnable-track {
+  height: 18px;
+  border-radius: 9px;
+  background: linear-gradient(90deg, #b91c1c, #a78bfa 50%, #1d4ed8);
+}
+
+input[type="range"]::-moz-range-track {
+  height: 18px;
+  border-radius: 9px;
+  background: linear-gradient(90deg, #b91c1c, #a78bfa 50%, #1d4ed8);
+}
+
+input.effort::-webkit-slider-runnable-track {
+  background: linear-gradient(90deg, #1d4ed8, #a78bfa 50%, #b91c1c);
+}
+
+input.effort::-moz-range-track {
+  background: linear-gradient(90deg, #1d4ed8, #a78bfa 50%, #b91c1c);
+}
+
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 38px;
+  height: 38px;
+  margin-top: -10px;
+  border: 4px solid var(--black);
+  border-radius: 50%;
+  background: var(--white);
+}
+
+input[type="range"]::-moz-range-thumb {
+  width: 30px;
+  height: 30px;
+  border: 4px solid var(--black);
+  border-radius: 50%;
+  background: var(--white);
+}
+
+.ends {
+  display: flex;
+  justify-content: space-between;
+  color: var(--grey-700);
+  font-size: 14px;
+}
+
+.ending {
+  margin-top: 26px;
+}
+
+.ending[hidden] {
+  display: none;
 }
 
 /* ==============================
@@ -574,48 +636,62 @@ main > div + button {
 .chart {
   display: block;
   width: 100%;
-  height: 72px;
-  margin-top: 12px;
+  height: auto;
+  margin: 14px 0 10px;
   overflow: visible;
 }
 
 .chart polyline {
   fill: none;
   stroke: var(--green);
-  stroke-width: 4;
+  stroke-width: 5;
   stroke-linecap: round;
   stroke-linejoin: round;
-  vector-effect: non-scaling-stroke;
 }
 
 .chart .dashed {
   stroke: var(--grey-500);
-  stroke-width: 2;
-  stroke-dasharray: 2 6;
+  stroke-width: 3;
+  stroke-dasharray: 1 8;
 }
 
-.cells {
-  margin: 14px 0 10px;
+.chart .goal-line {
+  stroke: var(--gold);
+  stroke-width: 4;
+  stroke-linecap: round;
 }
 
-.cells div {
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  gap: 12px;
-  padding: 3px 0;
+.chart .now {
+  fill: var(--green);
+  stroke: var(--white);
+  stroke-width: 3;
 }
 
-.cells small {
-  flex-shrink: 0;
-  color: var(--grey-700);
-  font-size: 15px;
+.chart .end {
+  fill: var(--grey-500);
 }
 
-.cells b {
-  font-size: 16px;
+.chart text {
+  paint-order: stroke;
+  stroke: var(--white);
+  stroke-width: 5;
+  stroke-linejoin: round;
+  fill: var(--black);
+  font-size: 14px;
+}
+
+.chart .strong,
+.chart .goal-text {
   font-weight: 700;
-  text-align: right;
+}
+
+.chart .goal-text {
+  font-size: 16px;
+}
+
+.chart .drop {
+  stroke: var(--grey-300);
+  stroke-width: 2;
 }
 
 .words {
@@ -780,14 +856,6 @@ nav button[aria-current="page"] {
 
   h1 {
     font-size: 36px;
-  }
-
-  .energy {
-    gap: 11px;
-  }
-
-  .energy button {
-    min-height: 62px;
   }
 }
 
