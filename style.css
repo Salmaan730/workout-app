@@ -568,31 +568,50 @@ main > div + button {
 }
 
 .cells {
-  display: flex;
-  justify-content: space-between;
-  gap: 10px;
   margin: 14px 0 10px;
 }
 
-.cells div:nth-child(2) {
-  text-align: center;
-}
-
-.cells div:last-child {
-  text-align: right;
+.cells div {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  padding: 3px 0;
 }
 
 .cells small {
-  display: block;
+  flex-shrink: 0;
   color: var(--grey-700);
-  font-size: 13px;
+  font-size: 15px;
 }
 
 .cells b {
-  font-size: 20px;
-  font-weight: 800;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
+  font-size: 16px;
+  font-weight: 700;
+  text-align: right;
+}
+
+.words {
+  max-width: 45%;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.35;
+  text-align: right;
+}
+
+.what {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.2;
+  text-align: left;
+}
+
+.what small {
+  display: block;
+}
+
+p.did {
+  margin: 0 0 10px;
 }
 
 .item > .quiet:last-child {
@@ -776,12 +795,6 @@ button.main + .quiet {
 
 #notice:not([hidden]) + main {
   padding-top: 20px;
-}
-
-@media (max-width: 350px) {
-  .tick small {
-    display: none;
-  }
 }
 
 .item > .link {

@@ -63,7 +63,14 @@ function sureButton(text, question, fn, props) {
 const button = (text, fn, props = {}) => h('button', { type: 'button', onclick: act(fn), ...props }, text);
 const niceDate = (date) => new Date(date + 'T00:00:00Z')
   .toLocaleDateString('en-ZA', { timeZone: 'UTC', weekday: 'long', day: 'numeric', month: 'long' });
-const list = (numbers) => numbers.map((n) => n ?? '–').join(' · ');
+const unitWord = (n, unit) => (n === 1 ? unit.replace(/s$/, '') : unit);
+// [6, 6] is "2 sets of 6 reps", [7, 6] is "7 reps, then 6 reps"
+function inWords(numbers, unit = 'reps') {
+  const n = numbers.map((x) => x ?? 0);
+  if (n.every((x) => x === 0)) return 'not done';
+  if (n.every((x) => x === n[0])) return `${n.length} ${unitWord(n.length, 'sets')} of ${n[0]} ${unitWord(n[0], unit)}`;
+  return n.map((x) => `${x} ${unitWord(x, unit)}`).join(', then ');
+}
 function groups(workout) {
   const map = new Map();
   for (const s of [...workout.workout_sets].sort((a, b) => a.position - b.position || a.set_no - b.set_no)) {
@@ -196,7 +203,7 @@ function todayScreen() {
   return todoScreen(workout);
 }
 
-const planRow = (sets, field) => h('div', { class: 'item plan' }, thumb(sets[0].exercise_name), h('h2', {}, sets[0].exercise_name), h('b', {}, list(sets.map((s) => s[field]))));
+const planRow = (sets, field) => h('div', { class: 'item plan' }, thumb(sets[0].exercise_name), h('h2', {}, sets[0].exercise_name), h('span', { class: 'words' }, inWords(sets.map((s) => s[field]), sets[0].unit)));
 
 // One tap on a number makes the list
 function checkIn(previous) {
@@ -283,7 +290,7 @@ function todoScreen(w, editing = false) {
   const save = () => localStorage.setItem(ticksKey(date), JSON.stringify(t));
   const count = () => w.workout_sets.filter((s) => t.done[setId(s)]).length;
   const reps = (s) => t.reps[setId(s)] ?? s.planned;
-  const unit = (s) => (reps(s) === 1 ? s.unit.replace(/s$/, '') : s.unit);
+  const unit = (s) => unitWord(reps(s), s.unit);
   const progress = bar(count(), w.workout_sets.length);
   const boxes = new Map();
   const rests = new Map();
@@ -348,7 +355,8 @@ function todoScreen(w, editing = false) {
     h('div', { class: g.length > 2 ? 'todo tall' : 'todo' }, g.flatMap((s, i) => {
       if (editing) return [h('div', { class: 'change' }, step(s, -1, 'Fewer'), h('b', {}, reps(s)), step(s, 1, 'More'))];
       const box = h('button', { type: 'button', class: 'tick', 'aria-label': `${s.exercise_name} set ${s.set_no}, ${reps(s)} ${unit(s)}`,
-        onclick: () => tap(s, g[i + 1]) }, h('span', { class: 'check' }), h('b', {}, reps(s)), h('small', {}, unit(s)));
+        onclick: () => tap(s, g[i + 1]) }, h('span', { class: 'check' }),
+        h('span', { class: 'what' }, h('small', {}, `Set ${s.set_no}`), h('span', {}, h('b', {}, reps(s)), ` ${unit(s)}`)));
       boxes.set(s, box);
       if (i === g.length - 1) return [box];
       const rest = h('div', { class: 'rest' }, h('small', {}, 'Rest'), h('span'));
@@ -367,9 +375,13 @@ function historyScreen() {
   const status = { rest: 'Rest day', planned: 'Not started', started: 'Not finished' };
   return [h('h1', {}, 'History'), ...workouts.map((w) => h('div', { class: 'item' },
     h('h2', {}, niceDate(w.workout_date)),
-    h('p', { class: 'quiet' }, [`Energy ${w.energy}`, w.note, status[w.status], w.pending && 'Saved on this phone'].filter(Boolean).join(' · ')),
-    groups(w).map((g) => h('div', {}, `${g[0].exercise_name}: planned ${list(g.map((s) => s.planned))}`,
-      w.status === 'done' && h('strong', {}, `, did ${list(g.map((s) => s.actual))}`))),
+    h('p', { class: 'quiet' }, [`Energy ${w.energy} out of 10`, w.note, status[w.status], w.pending && 'Saved on this phone'].filter(Boolean).join('. ') + '.'),
+    groups(w).map((g) => {
+      const plan = inWords(g.map((s) => s.planned), g[0].unit);
+      const did = inWords(g.map((s) => s.actual), g[0].unit);
+      return h('p', { class: 'did' }, h('strong', {}, g[0].exercise_name), h('br'),
+        w.status !== 'done' ? `Planned ${plan}` : did === plan ? `Did ${did}` : `Did ${did}. Planned ${plan}`, '.');
+    }),
     sureButton('Delete', 'Delete this day for good?', () => deleteDay(w.workout_date), { class: 'link', 'aria-label': null })))];
 }
 
@@ -413,7 +425,7 @@ function goalScreen() {
   const added = sum(items.map((i) => Math.min(sum(i.goal), Math.max(sum(i.start), sum(i.exercise.targets))) - sum(i.start)));
   const all = sum(items.map((i) => sum(i.goal) - sum(i.start)));
   const next = addMonths(date, 1) < goal.end_date ? addMonths(date, 1) : goal.end_date;
-  const cell = (name, numbers) => h('div', {}, h('small', {}, name), h('b', {}, list(numbers)));
+  const cell = (name, numbers, unit) => h('div', {}, h('small', {}, name), h('b', {}, inWords(numbers, unit)));
   const month = new Date(goal.end_date + 'T00:00:00Z').toLocaleDateString('en-ZA', { timeZone: 'UTC', month: 'long' });
 
   return [bar(added, all || 1, 'Reps added towards your goal').el, h('h1', {}, 'End goal'),
@@ -430,8 +442,8 @@ function goalScreen() {
       return h('div', { class: 'item' }, h('div', { class: 'plan' }, thumb(i.exercise.name), h('h2', {}, i.exercise.name)),
         chart(i.since, goal.end_date, [[i.since, sum(i.start)], ...steps.map((p) => [p.event_date, sum(p.new_targets)]), [date, sum(now)]], [[i.since, sum(i.start)], [goal.end_date, sum(i.goal)]],
           `${i.exercise.name}: ${sum(now)} ${i.exercise.unit} now, goal ${sum(i.goal)}`),
-        h('div', { class: 'cells' }, cell('Now', now), cell('In a month', sum(soon) > sum(now) ? soon : now), cell(month, i.goal)),
-        h('p', { class: 'quiet' }, waiting ? '' : list(i.estimate) === list(i.goal) ? 'AI estimate: on track.' : `AI estimate at your pace: ${list(i.estimate)} by ${month}.`));
+        h('div', { class: 'cells' }, cell('Now', now, i.exercise.unit), cell('In a month', sum(soon) > sum(now) ? soon : now, i.exercise.unit), cell(`By ${month}`, i.goal, i.exercise.unit)),
+        h('p', { class: 'quiet' }, waiting ? '' : String(i.estimate) === String(i.goal) ? 'AI estimate: on track.' : `AI estimate at your pace: ${inWords(i.estimate, i.exercise.unit)} by ${month}.`));
     })];
 }
 
