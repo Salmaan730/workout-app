@@ -330,9 +330,11 @@ const effortWord = (n) => (n <= 3 ? 'Easy' : n <= 6 ? 'Okay' : n <= 8 ? 'Hard' :
 function checkIn(previous) {
   const note = h('input', { maxlength: 300, placeholder: 'For example: sore shoulder', value: previous?.note ?? '' });
   const energy = slider({ value: previous?.energy ?? 6, words: energyWord, label: 'Energy', ends: ['Not feeling it', 'Ready to go'], kind: 'energy' });
-  return [weekRow(), h('h1', {}, 'How is your energy?'), h('p', { class: 'quiet' }, 'Body and mood together. Your list fits what you choose.'), energy.el,
+  return [weekRow(), h('h1', {}, 'How is your energy?'), h('p', { class: 'quiet' }, 'Body and mood together.'), energy.el,
     h('label', {}, 'Anything sore? (optional)', note),
-    button('Make my list', () => getPlan({ energy: Number(energy.input.value), note: note.value.trim() }), { class: 'main' })];
+    button('Make my list', () => getPlan({ energy: Number(energy.input.value), note: note.value.trim() }), { class: 'main' }),
+    h('div', { class: 'coach' }, h('h2', {}, 'Your AI coach'),
+      h('p', {}, 'It looks at your energy, your note and your last workouts, then plans today around you. It sets your rest and leaves out what hurts. Your reps go up only when you are ready.'))];
 }
 
 async function getPlan(input) {
@@ -496,7 +498,7 @@ function todoScreen(w, editing = false) {
     }))));
   paint();
   if (!editing) runRest();
-  return [progress.el, weekRow(), h('h1', {}, 'Today'), h('p', { class: 'quiet' }, w.reason),
+  return [progress.el, weekRow(), h('h1', {}, 'Today'), h('p', { class: 'quiet' }, w.source === 'ai' && h('b', {}, 'Your AI coach: '), w.reason),
     w.skipped.length > 0 && h('p', { class: 'quiet' }, `Skipped today: ${w.skipped.join(', ')}.`), ...rows, ending, lower];
 }
 
@@ -579,7 +581,7 @@ function goalScreen() {
   const all = sum(items.map((i) => Math.max(0, sum(i.goal) - sum(i.start))));
 
   return [bar(added, all || 1, 'Reps added towards your goal').el, h('h1', {}, 'End goal'),
-    h('p', { class: 'quiet' }, `${added} of ${all} extra reps so far.`),
+    h('p', { class: 'quiet' }, `${added} of ${all} extra reps so far.${waiting ? '' : ' The dates are AI estimates.'}`),
     h('p', {}, !waiting ? saved.note : goalAsking ? 'The AI is working out your six months…'
       : navigator.onLine ? 'This is a rough start. The AI will try again next time you open the app.'
         : 'This is a rough start. The AI needs internet to work out your real plan.'),
@@ -589,9 +591,9 @@ function goalScreen() {
       const reached = now.every((n, x) => n >= i.goal[x]);
       const when = goalDate({ now, estimate: i.estimate, goal: i.goal, today: date, end: goal.end_date });
       const monthOf = (d) => new Date(d + 'T00:00:00Z').toLocaleDateString('en-ZA', { timeZone: 'UTC', month: 'long', year: 'numeric' });
-      const line = reached ? 'You reached this goal.' : waiting ? '' : when ? `AI estimate: you get there around ${monthOf(when)}.` : 'AI estimate: this one takes more than three years, so a smaller goal first may feel better.';
+      const line = reached || waiting || when ? '' : 'AI estimate: this one takes more than three years, so a smaller goal first may feel better.';
       const foot = h('div');
-      const closed = () => foot.replaceChildren(h('p', { class: 'quiet' }, line), ...(waiting ? [] : [h('button', { type: 'button', class: 'link', onclick: opened }, reached ? 'Set a new goal' : 'Change goal')]));
+      const closed = () => foot.replaceChildren(...(line ? [h('p', { class: 'quiet' }, line)] : []), ...(waiting ? [] : [h('button', { type: 'button', class: 'link', onclick: opened }, reached ? 'Set a new goal' : 'Change goal')]));
       const opened = () => {
         const input = h('input', { type: 'number', inputmode: 'numeric', min: 1, max: 1000, value: Math.max(...i.goal) });
         foot.replaceChildren(h('form', { class: 'goal-form', onsubmit: act(() => saveGoal(i, Number(input.value))) },
@@ -601,7 +603,8 @@ function goalScreen() {
       };
       closed();
       return h('div', { class: 'item' }, h('div', { class: 'plan' }, thumb(name), h('h2', {}, name)),
-        chart({ from: i.since, today: date, to: goal.end_date, start: i.start, now, goal: i.goal, estimate: i.estimate, unit, name,
+        chart({ from: i.since, today: date, finish: when && !waiting ? when : goal.end_date, start: i.start, now, goal: i.goal, reached, unit, name,
+          title: reached ? 'Goal reached' : when && !waiting ? `Goal, ${monthOf(when)}` : 'Goal',
           steps: steps.map((p) => [p.event_date, sum(p.new_targets)]) }), foot);
     })];
 }
@@ -620,37 +623,31 @@ async function saveGoal(item, reps) {
   say('Goal saved.');
 }
 
-// Where you started, where you stand and where you will be, written on the picture itself.
-// Green is what you did. The dotted line is the AI estimate. The gold line is the goal.
-function chart({ from, today: date, to, start, now, goal, estimate, unit, name, steps }) {
-  const W = 340, H = 232, L = 12, R = 328, top = 46, base = 132;
-  const total = [sum(start), sum(now), sum(goal), sum(estimate), ...steps.map((s) => s[1])];
+// One line: green is what you did, the dots are the way to your goal. The words sit on the picture itself.
+// `finish` is the day the AI expects you to get there, or the end of the six months when there is no day.
+function chart({ from, today: date, finish, start, now, goal, title, reached, unit, name, steps }) {
+  const W = 340, H = 186, L = 12, R = 314, top = 52, base = 128;
+  const total = [sum(start), sum(now), sum(goal), ...steps.map((s) => s[1])];
   const low = Math.min(...total), high = Math.max(...total);
-  const x = (d) => L + Math.min(1, Math.max(0, daysBetween(from, d) / Math.max(1, daysBetween(from, to)))) * (R - L);
+  const x = (d) => L + Math.min(1, Math.max(0, daysBetween(from, d) / Math.max(1, daysBetween(from, finish)))) * (R - L);
   const y = (v) => base - ((v - low) / (high - low || 1)) * (base - top);
   const make = (tag, props, text) => { const el = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const k in props) el.setAttribute(k, props[k]); if (text) el.textContent = text; return el; };
-  const month = (d) => new Date(d + 'T00:00:00Z').toLocaleDateString('en-ZA', { timeZone: 'UTC', month: 'long' });
-  const nowX = x(date), nowY = y(sum(now)), endY = y(sum(estimate)), goalY = y(sum(goal));
-  const real = [[L, y(sum(start))], ...steps.map(([d, v]) => [x(d), y(v)]), [nowX, nowY]];
-  const svg = make('svg', { class: 'chart', viewBox: `0 0 ${W} ${H}`, role: 'img',
-    'aria-label': `${name}. Now ${inWords(now, unit)}. By ${month(to)} about ${inWords(estimate, unit)}. Goal ${inWords(goal, unit)}.` });
+  const nowX = reached ? R : x(date), nowY = y(sum(now)), goalY = reached ? nowY : y(sum(goal));
+  const real = [[L, y(sum(start))], ...steps.map(([d, v]) => [Math.min(nowX, x(d)), y(v)]), [nowX, nowY]];
+  const svg = make('svg', { class: 'chart', viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': `${name}. Now ${inWords(now, unit)}. ${title}: ${inWords(goal, unit)}.` });
+  if (!reached) svg.append(make('polyline', { class: 'dashed', points: `${nowX},${nowY} ${R},${goalY}` }));
+  svg.append(make('polyline', { points: real.map((p) => p.join(',')).join(' ') }));
+  const write = (at, anchor, line, strong, words) => svg.append(
+    make('text', { class: 'strong', x: at, y: line, 'text-anchor': anchor }, strong), make('text', { x: at, y: line + 18, 'text-anchor': anchor }, words));
   const nearEnd = nowX > 190;
-  svg.append(
-    make('line', { class: 'goal-line', x1: L, y1: goalY, x2: R - 24, y2: goalY }),
-    make('text', { class: 'goal-text', x: L, y: goalY - 12 }, `Goal: ${inWords(goal, unit)}`),
-    make('polyline', { class: 'dashed', points: `${nowX},${nowY} ${R},${endY}` }),
-    make('polyline', { points: real.map((p) => p.join(',')).join(' ') }),
-    make('circle', { class: 'end', cx: R, cy: endY, r: 5 }),
-    make('circle', { class: 'now', cx: nowX, cy: nowY, r: 7 }));
-  const nowText = { x: nearEnd ? Math.min(nowX, R) : Math.max(L, nowX - 7), 'text-anchor': nearEnd ? 'end' : 'start' };
-  svg.append(make('text', { class: 'strong', ...nowText, y: nowY + 26 }, 'You now'), make('text', { ...nowText, y: nowY + 44 }, inWords(now, unit)));
-  // The two ends of the time line: where you started and where you will be
-  const foot = (at, anchor, title, words) => svg.append(make('text', { class: 'strong', x: at, y: H - 26, 'text-anchor': anchor }, title), make('text', { x: at, y: H - 8, 'text-anchor': anchor }, words));
-  svg.append(make('line', { class: 'drop', x1: R, y1: endY + 10, x2: R, y2: H - 44 }));
-  if (from < date) foot(L, 'start', month(from), inWords(start, unit));
-  foot(R, 'end', `You in ${month(to)}`, inWords(estimate, unit));
+  // Far to the right the words hang back under the green line, so they move down when that line is steep
+  const steep = nearEnd ? Math.max(0, ...real.slice(0, -1).map(([a, b]) => (b - nowY) / Math.max(1, nowX - a))) : 0;
+  const under = Math.min(H - 26, nowY + Math.max(26, steep * 62 + 18, steep * inWords(now, unit).length * 7));
+  write(nearEnd ? nowX + 7 : Math.max(L, nowX - 7), nearEnd ? 'end' : 'start', under, 'You now', inWords(now, unit));
+  write(R - 20, 'end', goalY - 28, title, inWords(goal, unit));
+  if (!reached) svg.append(make('circle', { class: 'now', cx: nowX, cy: nowY, r: 7 }));
   const star = medal();
-  for (const [k, v] of Object.entries({ x: R - 18, y: goalY - 32, width: 28, height: 33 })) star.setAttribute(k, v);
+  for (const [k, v] of Object.entries({ x: R - 14, y: goalY - 23, width: 28, height: 33 })) star.setAttribute(k, v);
   svg.append(star);
   return svg;
 }

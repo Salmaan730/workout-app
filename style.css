@@ -655,20 +655,10 @@ main > div + button {
   stroke-dasharray: 1 8;
 }
 
-.chart .goal-line {
-  stroke: var(--gold);
-  stroke-width: 4;
-  stroke-linecap: round;
-}
-
 .chart .now {
   fill: var(--green);
   stroke: var(--white);
   stroke-width: 3;
-}
-
-.chart .end {
-  fill: var(--grey-500);
 }
 
 .chart text {
@@ -680,18 +670,21 @@ main > div + button {
   font-size: 14px;
 }
 
-.chart .strong,
-.chart .goal-text {
+.chart .strong {
   font-weight: 700;
 }
 
-.chart .goal-text {
-  font-size: 16px;
+.coach {
+  margin-top: 28px;
+  padding-top: 20px;
+  border-top: 1px solid var(--grey-300);
 }
 
-.chart .drop {
-  stroke: var(--grey-300);
-  stroke-width: 2;
+.coach p {
+  margin-top: 6px;
+  color: var(--grey-700);
+  font-size: 16px;
+  line-height: 1.5;
 }
 
 .words {
