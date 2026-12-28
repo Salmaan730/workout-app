@@ -1,8 +1,8 @@
 // Keeps a copy of the app on the phone so it opens without internet.
 // Online, the newest version always wins. Pictures are kept: change CACHE when you replace one. Your data never passes through here.
-const CACHE = 'workout-v5';
+const CACHE = 'workout-v6';
 const LIBRARY = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.121.0/dist/umd/supabase.js';
-const FILES = ['./', 'style.css', 'app.js', 'manifest.webmanifest', 'icons/icon-180.png', 'icons/icon-192.png',
+const FILES = ['./', 'style.css', 'app.js', 'streak.js', 'manifest.webmanifest', 'icons/icon-180.png', 'icons/icon-192.png',
   'supabase/functions/plan/rules.js', 'supabase/functions/plan/planner.js', 'supabase/functions/plan/coach.js', LIBRARY,
   ...['pullups', 'pushups', 'squats', 'leg-raises', 'other', 'welcome', 'rest', 'done'].map((n) => `images/${n}.webp`)];
 

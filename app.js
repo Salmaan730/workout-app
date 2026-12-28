@@ -1,6 +1,7 @@
-import { nextWorkoutDate, isoDay, todayIn } from './supabase/functions/plan/rules.js';
+import { addDays, nextWorkoutDate, isoDay, todayIn } from './supabase/functions/plan/rules.js';
 import { buildPlan } from './supabase/functions/plan/planner.js';
 import { addMonths, buildGoal, dayProblems, daysBetween, goalNeedsUpdate, settingsProblems, sum, withExtra } from './supabase/functions/plan/coach.js';
+import { BOARD, board } from './streak.js';
 
 // The publishable key is meant to be public. Row Level Security protects the data.
 const db = window.supabase.createClient('https://wenikctmqauntkixrgys.supabase.co', 'sb_publishable_2-wDdDYGKKtjJwuTNxLFTQ_OrBN9geu');
@@ -56,7 +57,8 @@ function sureButton(text, question, fn, props) {
     if (asked) return fn();
     asked = true;
     el.textContent = question;
-    setTimeout(() => { asked = false; el.textContent = text; }, 5000);
+    el.classList.add('warn');
+    setTimeout(() => { asked = false; el.textContent = text; el.classList.remove('warn'); }, 5000);
   }, props);
   return el;
 }
@@ -87,6 +89,77 @@ const PICTURES = [[/pull.?up|chin.?up/i, 'pullups'], [/push.?up|press.?up/i, 'pu
 const image = (name, props) => h('img', { src: `images/${name}.webp`, alt: '', onerror: (e) => e.target.remove(), ...props });
 const thumb = (exercise) => image(PICTURES.find(([words]) => words.test(exercise))?.[1] ?? 'other', { class: 'thumb', width: 72, height: 72 });
 const hero = (name, width, height) => image(name, { class: 'hero', width, height });
+
+function medal() {
+  const t = document.createElement('template');
+  t.innerHTML = '<svg class="medal" viewBox="0 0 48 56" aria-hidden="true"><path fill="#1d4ed8" d="M10 0h12l6 20-9 5z"/><path fill="#2563eb" d="M38 0H26l-6 20 9 5z"/><circle cx="24" cy="37" r="18" fill="#c98a04"/><circle cx="24" cy="37" r="15" fill="#fbbf24"/><path fill="#fff3c4" d="m24 26 3.3 6.9 7.5 1-5.500 5.200 1.400 7.500-6.700-3.700-6.700 3.700 1.400-7.500-5.500-5.200 7.500-1z"/></svg>';
+  return t.content.firstChild;
+}
+
+// ---- Winning ----
+// A short rising tune, made on the spot so it also works offline
+function winSound() {
+  try {
+    const audio = new (window.AudioContext ?? window.webkitAudioContext)();
+    const note = (pitch, at, length, type = 'square', volume = 0.07) => {
+      const osc = audio.createOscillator(), gain = audio.createGain(), t = audio.currentTime + at;
+      osc.type = type;
+      osc.frequency.value = pitch;
+      gain.gain.setValueAtTime(volume, t);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + length);
+      osc.connect(gain).connect(audio.destination);
+      osc.start(t);
+      osc.stop(t + length);
+    };
+    [523.25, 659.25, 783.99].forEach((p, i) => note(p, i * 0.11, 0.18));
+    note(1046.5, 0.36, 0.2);
+    note(783.99, 0.52, 0.14);
+    [1046.5, 1318.5, 1568].forEach((p) => note(p, 0.66, 1.1, 'triangle', 0.12));
+    setTimeout(() => audio.close(), 2500);
+  } catch (e) { console.error('Sound:', e.message); }
+}
+
+function celebrate(w) {
+  winSound();
+  const page = h('button', { type: 'button', class: 'win', onclick: () => page.remove() },
+    h('span', { class: 'rays' }), medal(), h('strong', {}, 'You completed today'), h('span', { class: 'sub' }, inTotal(w)), h('small', {}, 'Tap to continue'));
+  document.body.append(page);
+  page.focus({ preventScroll: true });
+}
+
+// Soft snow and a slow breath while the rest timer runs
+let snow;
+function calm(on) {
+  if (!on) { snow?.remove(); snow = null; return; }
+  if (snow) return;
+  snow = h('div', { id: 'calm', 'aria-hidden': 'true' }, Array.from({ length: 28 }, () => {
+    const flake = h('i');
+    const size = 5 + Math.random() * 9;
+    Object.assign(flake.style, { left: `${Math.random() * 100}%`, width: `${size}px`, height: `${size}px`,
+      animationDuration: `${9 + Math.random() * 9}s`, animationDelay: `${-Math.random() * 18}s` });
+    return flake;
+  }));
+  document.body.append(snow);
+}
+
+// Once a day, when the app is first opened
+function dailyBoard() {
+  const date = today();
+  if (tabs.hidden || localStorage.getItem('board-seen') === date) return;
+  localStorage.setItem('board-seen', date);
+  document.querySelector('.bubble')?.remove();
+  const { settings, workouts } = store;
+  const start = settings.created_at ? todayIn(settings.timezone, new Date(settings.created_at)) : workouts.at(-1)?.workout_date ?? date;
+  const b = board({ start, today: date, workoutDays: settings.workout_days, workouts });
+  const missed = b.tiles.filter((t) => t.state === 'missed').length;
+  const bubble = h('section', { class: 'bubble', 'aria-label': 'Your 35 days' },
+    h('div', { class: 'plan' }, h('h2', {}, `Day ${b.day} of ${BOARD}`), h('button', { type: 'button', class: 'close', 'aria-label': 'Close', onclick: () => bubble.remove() }, '×')),
+    h('p', {}, b.inARow ? `${b.inARow} ${unitWord(b.inARow, 'workouts')} in a row. Keep it going.` : 'Finish a workout to start your streak.'),
+    h('div', { class: 'tiles', role: 'img', 'aria-label': `${b.tiles.filter((t) => t.state === 'done').length} done, ${missed} missed` },
+      b.tiles.map((t, i) => h('i', { class: `tile ${t.state === 'rest' ? 'off' : t.state}${i === BOARD - 1 ? ' gold' : ''}${t.date === date ? ' now' : ''}` }, i === BOARD - 1 && medal()))),
+    h('div', { class: 'key' }, h('span', {}, h('i', { class: 'tile done' }), 'Done'), h('span', {}, h('i', { class: 'tile missed' }), 'Missed'), h('span', {}, h('i', { class: 'tile off' }), 'Rest')));
+  document.body.append(bubble);
+}
 
 // ---- Data ----
 // The screens read this copy on the phone, so they work offline. sync() sends what is new and gets the latest.
@@ -174,8 +247,20 @@ function show(name = tab, toTop = true) {
   if (toTop) window.scrollTo(0, 0);
 }
 
+// One circle for each workout day this week, green when it is done
+function weekRow() {
+  const date = today();
+  const monday = addDays(date, 1 - isoDay(date));
+  const days = DAYS.map((name, i) => ({ name, date: addDays(monday, i), planned: store.settings.workout_days.includes(i + 1) }))
+    .map((d) => ({ ...d, done: store.workouts.some((w) => w.workout_date === d.date && w.status === 'done') }))
+    .filter((d) => d.planned || d.done);
+  return h('div', { class: 'week', role: 'img', 'aria-label': `This week: ${days.map((d) => `${d.name} ${d.done ? 'done' : 'not done'}`).join(', ')}` },
+    days.map((d) => h('div', { class: `day${d.done ? ' done' : ''}${d.date === date ? ' now' : ''}` }, h('i', { class: 'check' }), h('small', {}, d.name))));
+}
+
 function loginScreen() {
   tabs.hidden = corners.hidden = true;
+  document.querySelector('.bubble')?.remove();
   showNotice();
   const email = h('input', { type: 'email', autocomplete: 'username', required: true });
   const password = h('input', { type: 'password', autocomplete: 'current-password', required: true });
@@ -194,21 +279,27 @@ function todayScreen() {
   const next = nextWorkoutDate(date, settings.workout_days);
   const nextLine = h('p', {}, next ? `Next workout: ${niceDate(next)}.` : 'Pick your workout days in Settings.');
 
-  if (workout?.status === 'done') return [bar(workout.workout_sets.filter((s) => s.actual > 0).length, workout.workout_sets.length).el, hero('done', 880, 572), h('h1', {}, 'Done'), nextLine, ...groups(workout).map((g) => planRow(g, 'actual'))];
+  if (workout?.status === 'done') return [bar(workout.workout_sets.filter((s) => s.actual > 0).length, workout.workout_sets.length).el, hero('done', 880, 572), h('h1', {}, 'Done'),
+    h('p', { class: 'total' }, `${inTotal(workout)} today`), weekRow(), nextLine, ...groups(workout).map((g) => planRow(g, 'actual'))];
   if (workout?.status === 'started') return todoScreen(workout);
-  if (!settings.workout_days.includes(isoDay(date))) return [hero('rest', 880, 628), h('h1', {}, 'No workout today'), nextLine];
+  if (!settings.workout_days.includes(isoDay(date))) return [hero('rest', 880, 628), h('h1', {}, 'No workout today'), nextLine, weekRow()];
   if (!workout) return checkIn();
   const again = button('Change energy', async () => view.replaceChildren(...checkIn(workout)), { class: 'link' });
   if (workout.status === 'rest') return [hero('rest', 880, 628), h('h1', {}, 'Rest day'), h('p', {}, workout.reason), nextLine, again];
   return todoScreen(workout);
 }
 
+const inTotal = (w) => {
+  const reps = sum(w.workout_sets.filter((s) => s.unit === 'reps').map((s) => s.actual ?? 0));
+  const sets = w.workout_sets.filter((s) => s.actual > 0).length;
+  return reps ? `${reps} ${unitWord(reps, 'reps')}` : `${sets} ${unitWord(sets, 'sets')}`;
+};
 const planRow = (sets, field) => h('div', { class: 'item plan' }, thumb(sets[0].exercise_name), h('h2', {}, sets[0].exercise_name), h('span', { class: 'words' }, inWords(sets.map((s) => s[field]), sets[0].unit)));
 
 // One tap on a number makes the list
 function checkIn(previous) {
   const note = h('input', { maxlength: 300, placeholder: 'For example: sore shoulder', value: previous?.note ?? '' });
-  return [h('h1', {}, 'How is your energy?'), h('p', { class: 'quiet' }, 'Tap a number and your list fits how you feel. 0 is a rest day, 10 is your best.'),
+  return [weekRow(), h('h1', {}, 'How is your energy?'), h('p', { class: 'quiet' }, 'Tap a number and your list fits how you feel. 0 is a rest day, 10 is your best.'),
     h('label', {}, 'Anything sore? (optional)', note),
     h('div', { class: 'energy' }, Array.from({ length: 11 }, (_, n) =>
       button(String(n), () => getPlan({ energy: n, note: note.value.trim() }), { 'aria-pressed': String(n === previous?.energy) })))];
@@ -255,6 +346,7 @@ const clockText = (seconds) => `${Math.floor(seconds / 60)}:${String(seconds % 6
 
 let clock, awake;
 function stopClock() {
+  calm(false);
   clearInterval(clock);
   awake?.then((lock) => lock?.release()).catch(() => {});
   awake = null;
@@ -262,8 +354,9 @@ function stopClock() {
 
 function bar(done, all, label = 'Sets done') {
   const fill = h('i');
-  const el = h('div', { class: 'bar', role: 'progressbar', 'aria-label': label, 'aria-valuemin': 0, 'aria-valuemax': all }, fill);
-  const set = (n) => { fill.style.width = `${(n / all) * 100}%`; el.setAttribute('aria-valuenow', n); };
+  const track = h('div', { class: 'bar', role: 'progressbar', 'aria-label': label, 'aria-valuemin': 0, 'aria-valuemax': all }, fill);
+  const el = h('div', { class: 'progress' }, track, medal());
+  const set = (n) => { fill.style.width = `${(n / all) * 100}%`; track.setAttribute('aria-valuenow', n); el.classList.toggle('full', n >= all); };
   set(done);
   return { el, set };
 }
@@ -298,8 +391,10 @@ function todoScreen(w, editing = false) {
   let sure = false;
   const done = button('Done', async () => {
     if (count() < w.workout_sets.length && !sure) { sure = true; paint(); return; }
+    const all = count() === w.workout_sets.length;
     finish(date);
     show('today');
+    if (all) celebrate(store.workouts.find((x) => x.workout_date === date));
     refresh();
   }, { class: 'main' });
 
@@ -317,8 +412,11 @@ function todoScreen(w, editing = false) {
     for (const [id, el] of rests) {
       const on = t.rest?.id === id;
       el.classList.toggle('on', on);
+      el.firstChild.textContent = on && left ? (Math.floor((REST - left) / 4) % 2 ? 'Breathe out' : 'Breathe in') : 'Rest';
+      el.classList.toggle('breathing', !!(on && left));
       el.lastChild.textContent = !on ? clockText(REST) : left ? clockText(left) : 'Go';
     }
+    calm(!!left);
     if (left === 0 && !t.rest.rung) { t.rest.rung = true; save(); navigator.vibrate?.(300); }
     if (!left) { clearInterval(clock); awake?.then((lock) => lock?.release()).catch(() => {}); awake = null; }
   };
@@ -365,7 +463,7 @@ function todoScreen(w, editing = false) {
     }))));
   paint();
   if (!editing) runRest();
-  return [progress.el, h('h1', {}, 'Today'), h('p', { class: 'quiet' }, w.reason),
+  return [progress.el, weekRow(), h('h1', {}, 'Today'), h('p', { class: 'quiet' }, w.reason),
     w.skipped.length > 0 && h('p', { class: 'quiet' }, `Skipped today: ${w.skipped.join(', ')}.`), ...rows, done, lower];
 }
 
@@ -465,7 +563,7 @@ function settingsScreen() {
   const removed = [];
   const box = h('div');
   const advice = h('div');
-  const dayHint = h('p', { class: 'quiet' });
+  const dayHint = h('p', { class: 'quiet warn' });
   for (const event of ['input', 'click']) box.addEventListener(event, () => advice.replaceChildren());
   const hintDays = () => { dayHint.textContent = dayProblems([...days].sort()).join(' '); };
   hintDays();
@@ -547,8 +645,10 @@ for (const b of document.querySelectorAll('[data-tab]')) b.addEventListener('cli
 document.addEventListener('visibilitychange', () => {
   if (document.hidden || tabs.hidden || !store?.settings) return;
   closeOldDays();
+  const newDay = shownDate !== today();
   if (shownDate !== today()) show('today');
-  refresh();
+  if (newDay) refresh().then(dailyBoard);
+  else refresh();
 });
 for (const event of ['online', 'offline']) window.addEventListener(event, () => { showNotice(); if (!tabs.hidden) refresh(); });
 
@@ -557,7 +657,11 @@ function enter(id) {
   if (store?.user !== id) store = { user: id, settings: null, exercises: [], workouts: [], events: [], goal: null };
   tabs.hidden = corners.hidden = false;
   if (store.settings) { closeOldDays(); show('today'); }
-  refresh().then(() => { if (!store.settings) show('today'); });
+  refresh().then(() => {
+    if (!store) return;
+    if (store.settings) dailyBoard();
+    else show('today');
+  });
 }
 
 // Open straight from the copy on the phone, with or without internet
