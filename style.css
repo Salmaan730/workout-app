@@ -541,24 +541,118 @@ main > div + button {
 }
 
 /* ==============================
-   PROGRESS CHART
+   END GOAL
    ============================== */
 
-svg {
+.chart {
   display: block;
   width: 100%;
   height: 72px;
-  margin-top: 16px;
+  margin-top: 12px;
   overflow: visible;
 }
 
-svg polyline {
+.chart polyline {
   fill: none;
   stroke: var(--black);
-  stroke-width: 2.5;
+  stroke-width: 4;
   stroke-linecap: round;
   stroke-linejoin: round;
   vector-effect: non-scaling-stroke;
+}
+
+.chart .dashed {
+  stroke: var(--grey-500);
+  stroke-width: 2;
+  stroke-dasharray: 2 6;
+}
+
+.cells {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 14px 0 10px;
+}
+
+.cells div:nth-child(2) {
+  text-align: center;
+}
+
+.cells div:last-child {
+  text-align: right;
+}
+
+.cells small {
+  display: block;
+  color: var(--grey-700);
+  font-size: 13px;
+}
+
+.cells b {
+  font-size: 20px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.item > .quiet:last-child {
+  margin-bottom: 0;
+}
+
+/* ==============================
+   TOP CORNERS
+   ============================== */
+
+#corners {
+  display: flex;
+  justify-content: space-between;
+  max-width: 480px;
+  margin: 0 auto;
+  padding: calc(8px + env(safe-area-inset-top)) 10px 0;
+}
+
+#corners button {
+  width: 48px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+#corners button[aria-current="page"] {
+  background: var(--grey-200);
+}
+
+#corners svg {
+  width: 24px;
+  height: 24px;
+  fill: none;
+  stroke: var(--black);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+#corners .dots {
+  stroke-width: 4.5;
+}
+
+#corners:not([hidden]) ~ main {
+  padding-top: 16px;
+}
+
+.advice {
+  margin-top: 16px;
+  padding: 16px;
+  border: 2px solid var(--black);
+  border-radius: 14px;
+}
+
+.advice p {
+  margin: 6px 0 0;
+}
+
+.advice .row {
+  margin-bottom: 0;
 }
 
 /* ==============================
@@ -677,7 +771,7 @@ button.main + .quiet {
 #notice {
   max-width: 480px;
   margin: 0 auto;
-  padding: calc(16px + env(safe-area-inset-top)) 22px 0;
+  padding: 8px 22px 0;
 }
 
 #notice:not([hidden]) + main {
@@ -688,4 +782,8 @@ button.main + .quiet {
   .tick small {
     display: none;
   }
+}
+
+.item > .link {
+  margin: 4px 0 -12px -8px;
 }
