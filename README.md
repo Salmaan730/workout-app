@@ -3,6 +3,7 @@
 A small personal workout app. Plain HTML, CSS and JavaScript on GitHub Pages, data and login in Supabase, daily plan from Groq through a Supabase Edge Function.
 
 - `supabase/functions/plan/rules.js`: the number rules
+- `supabase/functions/plan/ladder.js`: how each exercise gets harder, and the research behind it
 - `supabase/functions/plan/planner.js`: builds and saves the daily plan
 - `supabase/functions/plan/coach.js`: the six month goal and the advice on settings
 - `supabase/functions/plan/index.ts`: the Edge Function, signed in users only

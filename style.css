@@ -674,6 +674,75 @@ main > div + button {
   font-weight: 700;
 }
 
+.switch {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  margin: 18px 0;
+  padding: 4px;
+  border-radius: var(--radius);
+  background: var(--grey-100);
+}
+
+.switch button {
+  min-height: 44px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--grey-700);
+  font-size: 15px;
+}
+
+.switch button[aria-pressed="true"] {
+  background: var(--white);
+  color: var(--black);
+  box-shadow: 0 1px 4px rgb(0 0 0 / 18%);
+}
+
+.boxes {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(27px, 1fr));
+  gap: 7px;
+}
+
+.box {
+  display: grid;
+  place-items: center;
+  aspect-ratio: 1;
+  border: 2px solid var(--grey-300);
+  border-radius: 7px;
+  color: var(--white);
+}
+
+.box.done {
+  border-color: var(--green);
+  background: var(--green);
+}
+
+.box.gold { border-color: var(--gold); }
+.box.gold.done { background: var(--gold); color: var(--black); }
+.box .sign { width: 70%; height: 70%; }
+.box .medal { width: auto; height: 80%; }
+
+.where { margin: 28px 0 4px; }
+.total + .quiet { margin-top: 4px; }
+
+.aim {
+  margin: 2px 0 4px;
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.aim ~ .quiet { margin: 0; }
+
+.new {
+  color: var(--blue);
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.how { margin: 4px 0 12px; }
+
 .coach {
   margin-top: 28px;
   padding-top: 20px;
