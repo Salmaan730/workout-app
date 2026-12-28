@@ -24,3 +24,12 @@ export function board({ start, today, workoutDays, workouts }) {
   }
   return { day: daysBetween(blockStart, today) + 1, tiles, inARow };
 }
+
+// Planned workout days with nothing recorded, from the first finished workout until yesterday
+export function missedDays({ today, workoutDays, workouts }) {
+  const recorded = new Set(workouts.map((w) => w.workout_date));
+  const first = workouts.filter((w) => w.status === 'done').map((w) => w.workout_date).sort()[0];
+  const missed = [];
+  for (let d = first; d && d < today; d = addDays(d, 1)) if (workoutDays.includes(isoDay(d)) && !recorded.has(d)) missed.push(d);
+  return missed;
+}

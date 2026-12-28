@@ -1,7 +1,7 @@
 import { addDays, nextWorkoutDate, isoDay, todayIn } from './supabase/functions/plan/rules.js';
 import { buildPlan } from './supabase/functions/plan/planner.js';
 import { addMonths, buildGoal, dayProblems, daysBetween, goalNeedsUpdate, settingsProblems, sum, withExtra } from './supabase/functions/plan/coach.js';
-import { BOARD, board } from './streak.js';
+import { BOARD, board, missedDays } from './streak.js';
 
 // The publishable key is meant to be public. Row Level Security protects the data.
 const db = window.supabase.createClient('https://wenikctmqauntkixrgys.supabase.co', 'sb_publishable_2-wDdDYGKKtjJwuTNxLFTQ_OrBN9geu');
@@ -96,6 +96,14 @@ function medal() {
   return t.content.firstChild;
 }
 
+// A white tick or cross
+function sign(done) {
+  const t = document.createElement('template');
+  t.innerHTML = `<svg class="sign" viewBox="0 0 24 24" aria-hidden="true"><path d="${done ? 'M5 13l5 5 9-11' : 'M6 6l12 12M18 6L6 18'}"/></svg>`;
+  return t.content.firstChild;
+}
+const badge = (done) => h('span', { class: `badge ${done ? 'done' : 'missed'}`, role: 'img', 'aria-label': done ? 'Done' : 'Missed' }, sign(done));
+
 // ---- Winning ----
 // A short rising tune, made on the spot so it also works offline
 function winSound() {
@@ -153,11 +161,12 @@ function dailyBoard() {
   const b = board({ start, today: date, workoutDays: settings.workout_days, workouts });
   const missed = b.tiles.filter((t) => t.state === 'missed').length;
   const bubble = h('section', { class: 'bubble', 'aria-label': 'Your 35 days' },
-    h('div', { class: 'plan' }, h('h2', {}, `Day ${b.day} of ${BOARD}`), h('button', { type: 'button', class: 'close', 'aria-label': 'Close', onclick: () => bubble.remove() }, '×')),
+    h('div', { class: 'plan' }, h('h2', {}, `Day ${b.day} of ${BOARD}`), h('button', { type: 'button', class: 'close', 'aria-label': 'Close', onclick: () => bubble.remove() }, sign(false))),
     h('p', {}, b.inARow ? `${b.inARow} ${unitWord(b.inARow, 'workouts')} in a row. Keep it going.` : 'Finish a workout to start your streak.'),
     h('div', { class: 'tiles', role: 'img', 'aria-label': `${b.tiles.filter((t) => t.state === 'done').length} done, ${missed} missed` },
-      b.tiles.map((t, i) => h('i', { class: `tile ${t.state === 'rest' ? 'off' : t.state}${i === BOARD - 1 ? ' gold' : ''}${t.date === date ? ' now' : ''}` }, i === BOARD - 1 && medal()))),
-    h('div', { class: 'key' }, h('span', {}, h('i', { class: 'tile done' }), 'Done'), h('span', {}, h('i', { class: 'tile missed' }), 'Missed'), h('span', {}, h('i', { class: 'tile off' }), 'Rest')));
+      b.tiles.map((t, i) => h('i', { class: `tile ${t.state === 'rest' ? 'off' : t.state}${i === BOARD - 1 ? ' gold' : ''}${t.date === date ? ' now' : ''}` }, h('b', {}, i + 1),
+        i === BOARD - 1 ? medal() : ['done', 'missed'].includes(t.state) && sign(t.state === 'done')))),
+    h('div', { class: 'key' }, h('span', {}, badge(true), 'Done'), h('span', {}, badge(false), 'Missed'), h('span', {}, h('span', { class: 'badge off' }), 'Rest')));
   document.body.append(bubble);
 }
 
@@ -468,11 +477,18 @@ function todoScreen(w, editing = false) {
 }
 
 function historyScreen() {
-  const { workouts } = store;
+  const { workouts, settings } = store;
   if (!workouts.length) return [h('h1', {}, 'History'), h('p', {}, 'Your workouts will show here.')];
   const status = { rest: 'Rest day', planned: 'Not started', started: 'Not finished' };
-  return [h('h1', {}, 'History'), ...workouts.map((w) => h('div', { class: 'item' },
-    h('h2', {}, niceDate(w.workout_date)),
+  const missed = missedDays({ today: today(), workoutDays: settings.workout_days, workouts }).map((date) => ({ workout_date: date, missed: true }));
+  const days = [...workouts, ...missed].sort((a, b) => (a.workout_date < b.workout_date ? 1 : -1));
+  const title = (w) => {
+    const done = w.status === 'done';
+    const mark = done || (w.status !== 'rest' && w.workout_date < today());
+    return h('div', { class: 'plan date' }, h('h2', {}, niceDate(w.workout_date)), mark && badge(done));
+  };
+  return [h('h1', {}, 'History'), ...days.map((w) => w.missed ? h('div', { class: 'item' }, title(w), h('p', { class: 'quiet' }, 'Missed.')) : h('div', { class: 'item' },
+    title(w),
     h('p', { class: 'quiet' }, [`Energy ${w.energy} out of 10`, w.note, status[w.status], w.pending && 'Saved on this phone'].filter(Boolean).join('. ') + '.'),
     groups(w).map((g) => {
       const plan = inWords(g.map((s) => s.planned), g[0].unit);
@@ -480,7 +496,7 @@ function historyScreen() {
       return h('p', { class: 'did' }, h('strong', {}, g[0].exercise_name), h('br'),
         w.status !== 'done' ? `Planned ${plan}` : did === plan ? `Did ${did}` : `Did ${did}. Planned ${plan}`, '.');
     }),
-    sureButton('Delete', 'Delete this day for good?', () => deleteDay(w.workout_date), { class: 'link', 'aria-label': null })))];
+    sureButton('Delete', 'Delete this day for good?', () => deleteDay(w.workout_date), { class: 'link danger', 'aria-label': null })))];
 }
 
 async function deleteDay(date) {
@@ -576,7 +592,7 @@ function settingsScreen() {
     h('div', { class: 'row' },
       h('button', { type: 'button', disabled: r.targets.length >= 10, onclick: () => { r.targets.push(r.targets.at(-1)); draw(); } }, '+ Set'),
       h('button', { type: 'button', disabled: r.targets.length <= 1, onclick: () => { r.targets.pop(); draw(); } }, '− Set'),
-      h('button', { type: 'button', onclick: () => { rows.splice(rows.indexOf(r), 1); if (r.id) removed.push(r.id); draw(); } }, 'Remove')))));
+      h('button', { type: 'button', class: 'danger', onclick: () => { rows.splice(rows.indexOf(r), 1); if (r.id) removed.push(r.id); draw(); } }, 'Remove')))));
   draw();
 
   const save = async (sure) => {
