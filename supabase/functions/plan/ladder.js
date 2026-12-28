@@ -1,114 +1,147 @@
-// How an exercise gets harder: more reps, then more sets, then a harder version or a little weight.
-// The code decides what is allowed, the AI picks from that. Where the rules come from:
+// How an exercise gets harder: more reps, then up to 4 sets, then a harder version that starts as ONE small extra set.
+// The normal sets stay while that skill set grows. It moves to the front, then takes over the normal sets one at a time,
+// so nobody drops all their pushups for something they can hardly do. The code decides what is allowed, the AI picks from that.
+// Where the rules come from:
 // - About 10 sets a week for each muscle builds muscle well, and gains start from about 4 (ACSM 2026, Pelland 2026).
 // - Stopping with 1 to 3 good reps left works about as well as going to the limit (ACSM 2026, Robinson 2024).
 // - Adding reps works about as well as adding weight for beginners (Plotkin 2022, Chaves 2024), and going up beats staying the same (Kassiano 2026).
-// - The exact numbers for moving up (such as 3 sets of 12) are coaching convention, not proven numbers.
+// - What you do first in a workout gains the most strength (Nunes 2021), so a skill set moves to the front once it has grown a little.
+// - The order of the skills and the exact numbers are coaching convention, not proven numbers.
 import { bandFor, daysApart, restFor } from './rules.js';
 
+// `each` means the number counts for each arm or leg. `unit` is reps unless it says seconds.
 export const LADDERS = [
-  { match: /pull.?up|chin.?up/i, steps: [
-    { name: 'Feet-assisted pullups', low: 5, high: 10, how: 'Keep your feet on a chair and help only as much as you need.' },
+  [ { name: 'Feet-assisted pullups', low: 5, high: 10, how: 'Keep your feet on a chair and help only as much as you need.' },
     { name: 'Slow lowering pullups', low: 3, high: 5, how: 'Step up until your chin is over the bar, then lower for 3 to 5 seconds.' },
     { name: 'Pullups', low: 3, high: 8 },
-    { name: 'Slow pullups', low: 4, high: 8, how: 'Pull up as usual, then lower for 3 seconds.' },
-    { name: 'Backpack pullups', low: 4, high: 8, kg: 2, how: 'Wear a snug backpack with this weight in it.' }] },
-  { match: /push.?up|press.?up/i, steps: [
-    { name: 'Wall pushups', low: 8, high: 15, how: 'Stand and push away from a wall.' },
+    { name: 'Chest-to-bar pullups', low: 2, high: 6, how: 'Pull until your chest touches the bar, without swinging.' },
+    { name: 'Towel pullups', low: 2, high: 6, each: 'arm', how: 'One hand on the bar, the other holds a strong towel hung over it. The bar hand works hardest.' },
+    { name: 'One-arm lowering pullups', low: 1, high: 3, each: 'arm', how: 'Get your chin over the bar with both hands, let go with one, then lower slowly. Stop if your elbow hurts.' },
+    { name: 'One-arm pullups', low: 1, high: 5, each: 'arm', how: 'Start from a tight shoulder, not a loose hang.' } ],
+  [ { name: 'Wall pushups', low: 8, high: 15, how: 'Stand and push away from a wall.' },
     { name: 'Raised pushups', low: 8, high: 12, how: 'Put your hands on a sturdy table or chair that cannot slide.' },
     { name: 'Knee pushups', low: 8, high: 12, how: 'Knees on the floor, body straight from knees to head.' },
     { name: 'Pushups', low: 6, high: 12 },
-    { name: 'Feet-raised pushups', low: 6, high: 12, how: 'Put your feet on a low step, about 30 cm high.' },
-    { name: 'Backpack pushups', low: 6, high: 12, kg: 3, how: 'Feet on the floor, wearing a snug backpack with this weight in it.' }] },
-  { match: /squat/i, steps: [
-    { name: 'Chair squats', low: 8, high: 15, how: 'Sit down to a chair with control, then stand up.' },
+    { name: 'Feet-raised pushups', low: 5, high: 12, how: 'Put your feet on a low step, about 30 cm high.' },
+    { name: 'Archer pushups', low: 3, high: 8, each: 'arm', how: 'Hands wide. Go down towards one hand while the other arm stays straight.' },
+    { name: 'Raised one-arm pushups', low: 3, high: 8, each: 'arm', how: 'One hand on a sturdy table that cannot slide, feet wide, body straight. A lower table is harder.' },
+    { name: 'One-arm pushups', low: 1, high: 8, each: 'arm', how: 'Feet wide, body straight, elbow close to your side.' } ],
+  [ { name: 'Chair squats', low: 8, high: 15, how: 'Sit down to a chair with control, then stand up.' },
     { name: 'Squats', low: 10, high: 20 },
     { name: 'Slow squats', low: 8, high: 15, how: 'Take 3 seconds to go down, then stand up as usual.' },
-    { name: 'Pause squats', low: 8, high: 15, how: 'Take 3 seconds down and stay 2 seconds at the bottom.' },
-    { name: 'Backpack squats', low: 10, high: 20, kg: 5, how: 'Wear a snug backpack with this weight in it.' }] },
-  { match: /(leg|knee).?raise/i, steps: [
-    { name: 'Lying leg raises', low: 8, high: 15, how: 'Lie on your back, legs up, lower back flat on the floor.' },
+    { name: 'Chair pistol squats', low: 3, high: 8, each: 'leg', how: 'Sit down to a chair and stand up on one leg, the other held in front.' },
+    { name: 'Held pistol squats', low: 3, high: 8, each: 'leg', how: 'Hold a door frame lightly and squat all the way down on one leg.' },
+    { name: 'Pistol squats', low: 1, high: 8, each: 'leg', how: 'All the way down on one leg with the other straight in front, nothing to hold.' } ],
+  [ { name: 'Lying leg raises', low: 8, high: 15, how: 'Lie on your back, legs up, lower back flat on the floor.' },
     { name: 'Hanging knee raises', low: 6, high: 12, how: 'Hang from the bar and lift your knees to your hips.' },
     { name: 'Hanging leg raises', low: 6, high: 12 },
-    { name: 'Slow hanging leg raises', low: 6, high: 15, how: 'Lift as usual, then lower for 3 seconds without swinging.' }] },
-  { match: /bridge/i, steps: [
-    { name: 'Glute bridges', low: 10, high: 20, how: 'Lie on your back, knees bent, feet flat. Push through your heels, lift your hips and squeeze.' },
-    { name: 'Pause glute bridges', low: 8, high: 15, how: 'Lift your hips and hold for 3 seconds at the top.' },
+    { name: 'Tuck L-sits', low: 5, high: 15, by: 2, unit: 'seconds', how: 'Hands on the floor or two sturdy chairs, arms straight. Lift yourself up with your knees tucked in.' },
+    { name: 'One-leg L-sits', low: 5, high: 15, by: 2, unit: 'seconds', how: 'Like the tuck, with one leg straight in front. Swap legs halfway.' },
+    { name: 'L-sits', low: 5, high: 15, by: 2, unit: 'seconds', how: 'Both legs straight in front of you, arms straight.' },
+    { name: 'V-sits', low: 3, high: 10, unit: 'seconds', how: 'An L-sit with your legs lifted up high, towards your face.' } ],
+  [ { name: 'Glute bridges', low: 10, high: 20, how: 'Lie on your back, knees bent, feet flat. Push through your heels, lift your hips and squeeze.' },
     { name: 'Feet-raised glute bridges', low: 8, high: 15, how: 'Put both heels on a low step or sofa that cannot slide, then lift your hips.' },
-    { name: 'Backpack glute bridges', low: 10, high: 20, kg: 5, how: 'Rest a backpack with this weight on your hips and hold it still.' }] },
+    { name: 'One-leg glute bridges', low: 5, high: 12, each: 'leg', how: 'One foot on the floor, the other leg straight. Lift your hips without tilting.' },
+    { name: 'Raised one-leg glute bridges', low: 5, high: 12, each: 'leg', how: 'One heel on a low step or sofa that cannot slide, the other leg in the air.' } ],
 ];
 const OTHER = { low: 5, high: 20 };
-const MOST_KG = 30;
-const bare = (name) => name.toLowerCase().replace(/,.*$/, '').replace(/[^a-z]/g, '').replace(/s$/, '');
+const bare = (name) => name.toLowerCase().replace(/[^a-z]/g, '').replace(/s$/, '');
 
 // Where an exercise stands: its name is its place on the ladder
 export function placeOf(name) {
-  for (const [l, ladder] of LADDERS.entries()) {
-    const i = ladder.steps.findIndex((s) => bare(s.name) === bare(name));
-    if (i >= 0) return { ladder: l, i, step: ladder.steps[i], last: i === ladder.steps.length - 1, kg: Number(name.match(/([\d.]+) kg$/)?.[1] ?? 0) };
+  for (const [l, steps] of LADDERS.entries()) {
+    const i = steps.findIndex((s) => bare(s.name) === bare(name));
+    if (i >= 0) return { ladder: l, i, step: steps[i], next: steps[i + 1] ?? null };
   }
   return null;
 }
+export const unitOf = (name, unit = 'reps') => placeOf(name)?.step.unit ?? unit;
+// The harder versions still ahead, the last one is the big skill
+export const pathOf = (name) => { const p = placeOf(name); return p ? LADDERS[p.ladder].slice(p.i + 1).map((s) => s.name) : []; };
 
 export function howTo(name, targets = []) {
-  const place = placeOf(name);
-  if (place?.step.name === 'Pullups' && targets.length && Math.max(...targets) <= 2) return 'After each set, step up on a chair and lower yourself slowly, twice. It builds the strength for more pullups.';
-  return place?.step.how ?? '';
+  const step = placeOf(name)?.step;
+  if (step?.name === 'Pullups' && targets.length && Math.max(...targets) <= 2) return 'After each set, step up on a chair and lower yourself slowly, twice. It builds the strength for more pullups.';
+  return [step?.how, step?.each && `The number is for each ${step.each}.`].filter(Boolean).join(' ');
 }
 
-// Three days a week makes 3 sets the top, about 9 sets a week for each exercise
-export const mostSets = (days) => Math.min(4, Math.max(2, Math.floor(10 / Math.max(1, days))));
+// An exercise is { name, targets, skill }. `skill` is the harder version growing next to the normal sets, or null.
+// A skill that does not belong to the exercise any more, because it was renamed, is ignored.
+export function skillOf(e) {
+  const a = placeOf(e.name), b = e.skill && placeOf(e.skill.name);
+  return a && b && a.ladder === b.ladder && b.i > a.i ? e.skill : null;
+}
+// Halfway up its range a move is strong enough to build on
+export const enough = (step) => Math.floor((step.low + step.high) / 2);
+// The skill set starts last and small. Once it has grown it comes first, while you are fresh.
+export const skillFirst = (skill) => { const { step } = placeOf(skill.name); return skill.targets.length > 1 || skill.targets[0] >= Math.min(enough(step), step.low + 2); };
 
-function harder(e) {
+// Three days a week makes 4 normal sets the top, about 12 a week, plus the skill set
+export const mostSets = (days) => Math.min(4, Math.max(2, Math.floor(13 / Math.max(1, days))));
+
+// More reps than planned were done, so start from those, at most 3 higher at once. Otherwise the lowest sets go up.
+function raise(t, did, high, { by = 1, easy, slow }) {
+  const shown = t.map((n, i) => Math.max(n, Math.min(did[i] ?? 0, n + 3, high)));
+  if (shown.some((n, i) => n > t[i])) return shown;
+  const order = t.map((n, i) => i).sort((a, b) => t[a] - t[b] || a - b).slice(0, easy ? t.length : slow ? 1 : 2);
+  return t.map((n, i) => (order.includes(i) ? Math.max(n, Math.min(high, n + by)) : n));
+}
+
+// What is allowed next. Every move holds the whole exercise as it will be. `goalReps` finishes someone's own goal before anything harder.
+export function movesFor(e, { days, allowSet = false, easy = false, did = [], didSkill = [], goalReps = 0 }) {
   const place = placeOf(e.name);
-  if (!place) return null;
-  const { steps } = LADDERS[place.ladder];
-  const next = place.last ? place.step : steps[place.i + 1];
-  if (place.last && (!next.kg || place.kg >= MOST_KG)) return null;
-  const name = next.kg ? `${next.name}, ${(place.last ? place.kg : 0) + next.kg} kg` : next.name;
-  return { kind: 'step', name, targets: e.targets.map(() => next.low) };
-}
-
-// What is allowed next for { name, targets, unit }. `goalReps` keeps someone on a move until their own goal is reached.
-export function movesFor(e, { days, allowSet = false, easy = false, did = [], goalReps = 0 }) {
-  const high = Math.max(goalReps, (placeOf(e.name)?.step ?? OTHER).high);
-  const t = e.targets;
+  const step = place?.step ?? OTHER;
+  const high = Math.max(goalReps, step.high);
+  const t = e.targets, skill = skillOf(e);
   const top = t.every((n) => n >= high);
-  const room = t.length < mostSets(days) && e.unit !== 'minutes';
+  const room = !skill && t.length < mostSets(days) && e.unit !== 'minutes';
+  const base = { name: e.name, targets: t, skill };
   const out = [];
-  if (!top) {
-    // More reps than planned were done, so start from those, at most 3 higher at once
-    const shown = t.map((n, i) => Math.max(n, Math.min(did[i] ?? 0, n + 3, high)));
-    const low = Math.min(...t);
-    const more = shown.some((n, i) => n > t[i]) ? shown : t.map((n, i) => (easy ? Math.min(Math.max(n, high), n + 1) : i === t.indexOf(low) ? n + 1 : n));
-    out.push({ kind: 'rep', name: e.name, targets: more });
+  if (!top) out.push({ ...base, kind: 'rep', targets: raise(t, did, high, { by: step.by, easy, slow: restFor(e).kind === 'hard' }) });
+  if (room && (allowSet || top || Math.max(...t) <= 3)) out.push({ ...base, kind: 'set', targets: [...t, Math.min(...t)] });
+  if (goalReps > Math.min(...t)) return out;
+  if (!skill) {
+    if (!room && place?.next && Math.min(...t) >= enough(step)) out.push({ ...base, kind: 'step', skill: { name: place.next.name, targets: [place.next.low] } });
+    return out;
   }
-  if (room && (allowSet || top || Math.max(...t) <= 3)) out.push({ kind: 'set', name: e.name, targets: [...t, Math.min(...t)] });
-  if (top && !room) { const next = harder(e); if (next) out.push(next); }
+  const { step: hard, next } = placeOf(skill.name), s = skill.targets;
+  if (Math.min(...s) < enough(hard)) {
+    out.push({ ...base, kind: 'skill', skill: { name: skill.name, targets: raise(s, didSkill, hard.high, { by: hard.by, easy, slow: true }) } });
+  } else if (t.length > 1) { // one normal set becomes a skill set
+    out.push({ ...base, kind: 'step', targets: t.slice(0, -1), skill: { name: skill.name, targets: [...s, Math.max(hard.low, Math.min(...s) - 2)] } });
+  } else { // the skill is the normal exercise now, and the next one starts small
+    out.push({ kind: 'step', name: skill.name, targets: s, skill: next && { name: next.name, targets: [next.low] } });
+  }
   return out;
 }
 // Used when the AI cannot be reached, and for estimates
-export const usualMove = (moves) => moves.find((m) => m.kind === 'step') ?? moves.find((m) => m.kind === 'set') ?? moves[0] ?? null;
+export const usualMove = (moves) => ['step', 'set', 'skill', 'rep'].map((k) => moves.find((m) => m.kind === k)).find(Boolean) ?? null;
+export const setCount = (e) => e.targets.length + (e.skill?.targets.length ?? 0);
+export const moveWords = (m) => (m.kind === 'step' || m.kind === 'skill') && m.skill ? `${m.skill.name} ${m.skill.targets.join(' and ')}` : `${m.name} ${m.targets.join(' and ')}`;
 
 // How close an exercise is to going up, read from the finished workouts
 export function readiness(e, workouts, { days, today, goalReps = 0 }) {
   const full = workouts.filter((w) => w.status === 'done' && bandFor(w.energy, w.adjusted) >= 3)
     .map((w) => ({ w, sets: w.workout_sets.filter((s) => s.exercise_id === e.id).sort((a, b) => a.set_no - b.set_no) }))
     .filter((x) => x.sets.length).sort((a, b) => (a.w.workout_date < b.w.workout_date ? 1 : -1));
+  const skill = skillOf(e);
+  const named = (sets, x) => sets.filter((s) => s.exercise_name === x.name);
+  const fits = (sets, x) => { const own = named(sets, x); return own.length >= x.targets.length && own.every((s, i) => s.planned >= (x.targets[i] ?? 0)); };
   let clean = 0;
   for (const { w, sets } of full) { // only workouts at today's numbers count, finished and not too hard
-    const same = sets.length >= e.targets.length && sets.every((s, i) => s.exercise_name === e.name && s.planned >= (e.targets[i] ?? 0));
+    const same = fits(sets, e) && (!skill || fits(sets, skill)) && sets.every((s) => [e.name, skill?.name].includes(s.exercise_name));
     if (!same || sets.some((s) => (s.actual ?? 0) < s.planned) || (w.effort ?? 5) >= 9) break;
     clean += 1;
   }
   const last = clean ? full[0] : null;
-  const did = last?.sets.map((s) => s.actual) ?? [];
+  const did = last ? named(last.sets, e).map((s) => s.actual) : [];
+  const didSkill = last && skill ? named(last.sets, skill).map((s) => s.actual) : [];
   const easy = !!last && ((last.w.effort ?? 5) <= 3 || did.every((n, i) => n > (e.targets[i] ?? n)));
   let setsSince = null; // the first day in a row with this many sets
-  for (const { w, sets } of full) { if (sets.length !== e.targets.length) break; setsSince = w.workout_date; }
+  for (const { w, sets } of full) { if (named(sets, e).length !== e.targets.length) break; setsSince = w.workout_date; }
   // Tendons get used to work more slowly than muscles, so the hard moves wait one workout longer
-  const need = (restFor(e).kind === 'hard' ? 3 : 2) - (easy ? 1 : 0);
-  const moves = movesFor(e, { days, easy, did, goalReps, allowSet: !!setsSince && daysApart(setsSince, today) >= 14 });
+  const need = ([e, skill].some((x) => x && restFor(x).kind === 'hard') ? 3 : 2) - (easy ? 1 : 0);
+  const moves = movesFor(e, { days, easy, did, didSkill, goalReps, allowSet: !!setsSince && daysApart(setsSince, today) >= 14 });
   return { clean, need, ready: clean >= need && moves.length > 0, mayWait: clean < need + 2, moves, next: usualMove(moves) };
 }
 
@@ -119,28 +152,28 @@ export const limitPace = (n, e) => Math.min(10, Math.max(restFor(e).kind === 'ha
 const ahead = (e, i, days, goalReps = 0) => usualMove(movesFor(e, { days, allowSet: i >= 4, goalReps }));
 export function forecast(e, count, days) {
   let x = e;
-  for (let i = 0; i < count; i++) { const m = ahead(x, i, days); if (!m) break; x = { ...x, name: m.name, targets: m.targets }; }
-  return { name: x.name, targets: x.targets };
+  for (let i = 0; i < count; i++) { const m = ahead(x, i, days); if (!m) break; x = { ...x, name: m.name, targets: m.targets, skill: m.skill }; }
+  return { name: x.name, targets: x.targets, skill: skillOf(x) };
 }
 
-export function isReached(e, goal) {
-  if (bare(e.name) !== bare(goal.name)) {
-    const a = placeOf(e.name), b = placeOf(goal.name);
-    return !!a && !!b && a.ladder === b.ladder && a.i > b.i;
-  }
-  const kg = [placeOf(e.name)?.kg ?? 0, placeOf(goal.name)?.kg ?? 0];
-  if (kg[0] !== kg[1]) return kg[0] > kg[1];
-  return e.targets.length >= goal.targets.length && goal.targets.every((n, i) => e.targets[i] >= n);
+// How far along the ladder: the exercise, then the skill, its sets and reps, then the normal sets and reps
+const rank = (e) => { const s = skillOf(e); return [placeOf(e.name)?.i ?? 0, s ? placeOf(s.name).i : 0, s?.targets.length ?? 0, s ? Math.min(...s.targets) : 0, s ? 0 : e.targets.length, Math.min(...e.targets)]; };
+export function isReached(e, goal, own = false) {
+  const a = placeOf(e.name), b = placeOf(goal.name);
+  if (bare(e.name) !== bare(goal.name) && a?.ladder !== b?.ladder) return false;
+  if (own && bare(e.name) === bare(goal.name)) return e.targets.every((n) => n >= Math.max(...goal.targets));
+  const x = rank(e), y = rank(goal), i = x.findIndex((n, k) => n !== y[k]);
+  return i < 0 || x[i] > y[i];
 }
 
 // Moves up from here to the goal. null when it is out of sight.
 export function movesTo(e, goal, days, own = false) {
   let x = e;
   for (let i = 0; i <= 300; i++) {
-    if (isReached(x, goal)) return i;
+    if (isReached(x, goal, own)) return i;
     const m = ahead(x, i, days, own && bare(x.name) === bare(goal.name) ? Math.max(...goal.targets) : 0);
     if (!m) return null;
-    x = { ...x, name: m.name, targets: m.targets };
+    x = { ...x, name: m.name, targets: m.targets, skill: m.skill };
   }
   return null;
 }

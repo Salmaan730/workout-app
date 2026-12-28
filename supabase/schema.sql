@@ -21,6 +21,8 @@ create table public.exercises (
   "position" integer not null default 0,
   active boolean not null default true,
   created_at timestamp with time zone not null default now(),
+  skill jsonb,
+  constraint exercises_skill_check CHECK (skill is null or (jsonb_typeof(skill) = 'object' and jsonb_typeof(skill->'name') = 'string' and char_length(skill->>'name') between 1 and 60 and jsonb_typeof(skill->'targets') = 'array' and jsonb_array_length(skill->'targets') between 1 and 10)),
   constraint exercises_id_user_id_key UNIQUE (id, user_id),
   constraint exercises_pkey PRIMARY KEY (id),
   constraint exercises_user_id_fkey FOREIGN KEY (user_id) REFERENCES auth.users(id) ON DELETE CASCADE,
@@ -82,7 +84,7 @@ create table public.workout_sets (
   constraint workout_sets_planned_check CHECK (((planned >= 1) AND (planned <= 1001))),
   constraint workout_sets_rest_check CHECK (((rest >= 30) AND (rest <= 300))),
   constraint workout_sets_set_no_check CHECK (((set_no >= 1) AND (set_no <= 10))),
-  constraint workout_sets_unit_check CHECK ((unit = ANY (ARRAY['reps'::text, 'minutes'::text])))
+  constraint workout_sets_unit_check CHECK ((unit = ANY (ARRAY['reps'::text, 'minutes'::text, 'seconds'::text])))
 );
 
 create table public.progress_events (
@@ -96,8 +98,10 @@ create table public.progress_events (
   kind text,
   old_name text,
   new_name text,
+  old_skill jsonb,
+  new_skill jsonb,
   created_at timestamp with time zone not null default now(),
-  constraint progress_events_kind_check CHECK ((kind = ANY (ARRAY['rep'::text, 'set'::text, 'step'::text]))),
+  constraint progress_events_kind_check CHECK ((kind = ANY (ARRAY['rep'::text, 'set'::text, 'skill'::text, 'step'::text]))),
   constraint progress_events_exercise_id_event_date_key UNIQUE (exercise_id, event_date),
   constraint progress_events_pkey PRIMARY KEY (id),
   constraint progress_events_exercise_id_user_id_fkey FOREIGN KEY (exercise_id, user_id) REFERENCES exercises(id, user_id) ON DELETE CASCADE,
@@ -165,7 +169,11 @@ grant select, insert, update, delete on public.goals to authenticated;
 create policy "own rows only" on public.goals for all to authenticated
   using ((select auth.uid()) = user_id) with check ((select auth.uid()) = user_id);
 
-create or replace function public.delete_workout(p_date date) returns void language plpgsql set search_path to '' as $function$
+CREATE OR REPLACE FUNCTION public.delete_workout(p_date date)
+ RETURNS void
+ LANGUAGE plpgsql
+ SET search_path TO ''
+AS $function$
 declare
   v_id uuid;
   v_ev record;
@@ -175,9 +183,9 @@ begin
   select w.id into v_id from public.workouts w where w.user_id = auth.uid() and w.workout_date = p_date for update;
   if v_id is null then return; end if;
   for v_ev in select g.* from public.progress_events g where g.user_id = auth.uid() and g.workout_id = v_id loop
-    select e.name, e.targets into v_ex from public.exercises e where e.id = v_ev.exercise_id and e.user_id = auth.uid() for update;
-    if v_ex.name = coalesce(v_ev.new_name, v_ex.name) and v_ex.targets = v_ev.new_targets then
-      update public.exercises set name = coalesce(v_ev.old_name, name), targets = v_ev.old_targets where id = v_ev.exercise_id;
+    select e.name, e.targets, e.skill into v_ex from public.exercises e where e.id = v_ev.exercise_id and e.user_id = auth.uid() for update;
+    if v_ex.name = coalesce(v_ev.new_name, v_ex.name) and v_ex.targets = v_ev.new_targets and v_ex.skill is not distinct from v_ev.new_skill then
+      update public.exercises set name = coalesce(v_ev.old_name, name), targets = v_ev.old_targets, skill = v_ev.old_skill where id = v_ev.exercise_id;
     elsif v_ex.name = v_ev.new_name and v_ev.kind = 'rep' and cardinality(v_ex.targets) = cardinality(v_ev.new_targets) then
       -- it went up again since, so take back only the reps this day gave
       select array_agg(greatest(1, v_ex.targets[i] - (v_ev.new_targets[i] - v_ev.old_targets[i])) order by i) into v_new
@@ -248,7 +256,11 @@ end $function$;
 revoke all on function public.save_plan(p_energy integer, p_note text, p_reason text, p_source text, p_adjusted text, p_skipped text[], p_bonus uuid, p_sets jsonb) from public, anon;
 grant execute on function public.save_plan(p_energy integer, p_note text, p_reason text, p_source text, p_adjusted text, p_skipped text[], p_bonus uuid, p_sets jsonb) to authenticated;
 
-create or replace function public.sync_workout(p jsonb) returns jsonb language plpgsql set search_path to '' as $function$
+CREATE OR REPLACE FUNCTION public.sync_workout(p jsonb)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SET search_path TO ''
+AS $function$
 declare
   v_date date := (p->>'workout_date')::date;
   v_status text := p->>'status';
@@ -289,17 +301,17 @@ begin
 
   -- A move up counts only when every set of it was finished, and nobody changed the exercise meanwhile
   for v_move in
-    select m.*, e.position from jsonb_to_recordset(coalesce(p->'moves', '[]')) as m(exercise_id uuid, kind text, name text, targets int[], old_name text, old_targets int[])
-      join public.exercises e on e.id = m.exercise_id and e.user_id = auth.uid() and e.active and e.name = m.old_name and e.targets = m.old_targets
+    select m.*, e.position from jsonb_to_recordset(coalesce(p->'moves', '[]')) as m(exercise_id uuid, kind text, name text, targets int[], skill jsonb, old_name text, old_targets int[], old_skill jsonb)
+      join public.exercises e on e.id = m.exercise_id and e.user_id = auth.uid() and e.active and e.name = m.old_name and e.targets = m.old_targets and e.skill is not distinct from m.old_skill
      where not exists (select 1 from public.progress_events g where g.exercise_id = e.id and g.event_date = v_date)
-       and (select count(*) from public.workout_sets s where s.workout_id = v_id and s.exercise_id = e.id and s.actual >= s.planned) >= cardinality(m.targets)
+       and (select count(*) from public.workout_sets s where s.workout_id = v_id and s.exercise_id = e.id and s.actual >= s.planned) >= cardinality(m.targets) + coalesce(jsonb_array_length(m.skill->'targets'), 0)
        and not exists (select 1 from public.workout_sets s where s.workout_id = v_id and s.exercise_id = e.id and s.actual < s.planned)
      order by e.position
   loop
-    update public.exercises set name = v_move.name, targets = v_move.targets where id = v_move.exercise_id;
-    insert into public.progress_events (exercise_id, workout_id, event_date, old_targets, new_targets, kind, old_name, new_name)
-    values (v_move.exercise_id, v_id, v_date, v_move.old_targets, v_move.targets, v_move.kind, v_move.old_name, v_move.name);
-    v_out := v_out || jsonb_build_object('name', v_move.name, 'targets', to_jsonb(v_move.targets), 'kind', v_move.kind);
+    update public.exercises set name = v_move.name, targets = v_move.targets, skill = v_move.skill where id = v_move.exercise_id;
+    insert into public.progress_events (exercise_id, workout_id, event_date, old_targets, new_targets, kind, old_name, new_name, old_skill, new_skill)
+    values (v_move.exercise_id, v_id, v_date, v_move.old_targets, v_move.targets, v_move.kind, v_move.old_name, v_move.name, v_move.old_skill, v_move.skill);
+    v_out := v_out || jsonb_build_object('name', v_move.name, 'targets', to_jsonb(v_move.targets), 'skill', v_move.skill, 'kind', v_move.kind);
   end loop;
   return v_out;
 end $function$;

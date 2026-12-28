@@ -734,6 +734,13 @@ main > div + button {
 }
 
 .aim ~ .quiet { margin: 0; }
+.path { margin: 8px 0 0; }
+.path strong { color: var(--black); }
+
+.part { padding-top: 6px; }
+.part h3 { display: flex; align-items: baseline; justify-content: space-between; margin: 0; font-size: 16px; font-weight: 650; }
+.part small { color: var(--blue); font-size: 13px; font-weight: 600; }
+.part .how { margin: 2px 0 0; }
 
 .new {
   color: var(--blue);

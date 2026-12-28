@@ -18,6 +18,9 @@ test('the date of a workout further on', () => {
 test('the goal stays, counts every workout, and starts again when it is full', () => {
   const first = buildGoal({ start_date: '2026-12-28', items: [{ exercise_id: 'a', goal: [9, 9], start: [6, 6] }] }, EX, { today: '2026-12-29', workoutDays: MWF });
   assert.deepEqual([first.total, first.start_date], [78, '2026-12-28']); // a goal from before the ladder keeps its first day
+  const before = { ...first, updated_at: '2026-12-29T10:00:00Z', items: first.items.map(({ skill, ...i }) => ({ ...i, since: '2026-12-28' })) };
+  assert.equal(goalNeedsUpdate(before, EX, '2026-12-30'), true); // made before the skill sets
+  assert.deepEqual(buildGoal(before, EX, { today: '2026-12-30', workoutDays: MWF }).items.map((i) => [i.since, 'skill' in i]), [['2026-12-28', true], ['2026-12-28', true]]);
   const saved = { ...first, updated_at: '2026-12-29T10:00:00Z' };
   assert.equal(goalDone(saved, [{ status: 'done', workout_date: '2026-12-28' }, { status: 'started', workout_date: '2026-12-29' }]), 1);
   assert.equal(goalNeedsUpdate(saved, EX, '2027-01-03'), false);

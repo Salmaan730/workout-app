@@ -1,7 +1,7 @@
 import { addDays, nextWorkoutDate, isoDay, todayIn } from './supabase/functions/plan/rules.js';
 import { buildPlan } from './supabase/functions/plan/planner.js';
-import { buildGoal, dateAfter, dayProblems, goalDone, goalFinished, goalNeedsUpdate, ownGoal, settingsProblems, sum } from './supabase/functions/plan/coach.js';
-import { howTo, isReached, movesTo, readiness } from './supabase/functions/plan/ladder.js';
+import { buildGoal, dateAfter, dayProblems, goalDone, goalFinished, goalFits, goalNeedsUpdate, ownGoal, settingsProblems, sum } from './supabase/functions/plan/coach.js';
+import { enough, howTo, isReached, mostSets, movesTo, pathOf, placeOf, readiness, setCount, skillOf, unitOf } from './supabase/functions/plan/ladder.js';
 import { BOARD, board, lately, missedDays } from './streak.js';
 
 // The publishable key is meant to be public. Row Level Security protects the data.
@@ -83,10 +83,16 @@ function groups(workout) {
   }
   return [...map.values()];
 }
+// The normal sets and the skill set of one exercise have their own name and unit
+function parts(sets) {
+  const names = [...new Set(sets.map((s) => s.exercise_name))];
+  return names.map((name) => sets.filter((s) => s.exercise_name === name));
+}
+const named = (x) => `${x.name}, ${inWords(x.targets, unitOf(x.name))}`;
 
 // ---- Pictures ----
 // Matched by name, so a renamed exercise keeps its picture. Anything else gets the dumbbell.
-const PICTURES = [[/pull.?up|chin.?up/i, 'pullups'], [/push.?up|press.?up/i, 'pushups'], [/squat/i, 'squats'], [/(leg|knee).?raise/i, 'leg-raises']];
+const PICTURES = [[/pull.?up|chin.?up/i, 'pullups'], [/push.?up|press.?up/i, 'pushups'], [/squat/i, 'squats'], [/(leg|knee).?raise|[lv]-sit/i, 'leg-raises'], [/bridge/i, 'bridges']];
 const image = (name, props) => h('img', { src: `images/${name}.webp`, alt: '', onerror: (e) => e.target.remove(), ...props });
 const thumb = (exercise) => image(PICTURES.find(([words]) => words.test(exercise))?.[1] ?? 'other', { class: 'thumb', width: 72, height: 72 });
 const hero = (name, width, height) => image(name, { class: 'hero', width, height });
@@ -224,7 +230,7 @@ async function exchange() {
   store = { user, settings, exercises, events, goal,
     workouts: [...mine, ...workouts.filter((w) => !mine.some((m) => m.workout_date === w.workout_date))].sort(newestFirst) };
   keep();
-  if (ups.length) say('You moved up: ' + ups.map((u) => `${u.name}, ${inWords(u.targets)}`).join('. ') + '.');
+  if (ups.length) say('You moved up: ' + ups.map((u) => named((u.kind === 'skill' || u.kind === 'step') && u.skill ? u.skill : u)).join('. ') + '.');
 }
 
 // Only what is visible, so a background sync never redraws the screen for nothing
@@ -295,7 +301,7 @@ function todayScreen() {
   const nextLine = h('p', {}, next ? `Next workout: ${niceDate(next)}.` : 'Pick your workout days in Settings.');
 
   if (workout?.status === 'done') return [bar(workout.workout_sets.filter((s) => s.actual > 0).length, workout.workout_sets.length).el, hero('done', 880, 572), h('h1', {}, 'Done'),
-    h('p', { class: 'total' }, `${inTotal(workout)} today`), weekRow(), nextLine, ...groups(workout).map((g) => planRow(g, 'actual'))];
+    h('p', { class: 'total' }, `${inTotal(workout)} today`), weekRow(), nextLine, ...groups(workout).flatMap(parts).map((g) => planRow(g, 'actual'))];
   if (workout?.status === 'started') return todoScreen(workout);
   if (!settings.workout_days.includes(isoDay(date))) return [hero('rest', 880, 628), h('h1', {}, 'No workout today'), nextLine, weekRow()];
   if (!workout) return checkIn();
@@ -410,10 +416,11 @@ function closeOldDays() {
   }
 }
 
-const MOVE_WORDS = { rep: 'more reps', set: 'one more set', step: 'a harder version' };
+const MOVE_WORDS = { rep: 'more reps', set: 'one more set', skill: 'more on your skill set', step: 'one more skill set' };
+const moveText = (m, before) => (m.kind === 'step' && setCount(m) > setCount(before) ? 'your first skill set' : MOVE_WORDS[m.kind]);
 function newToday(w, id) {
   const move = w.moves?.find((m) => m.exercise_id === id);
-  return move && h('small', { class: 'new' }, `New today: ${MOVE_WORDS[move.kind]}`);
+  return move && h('small', { class: 'new' }, `New today: ${moveText(move, { targets: move.old_targets ?? move.targets, skill: move.old_skill })}`);
 }
 
 function todoScreen(w, editing = false) {
@@ -495,19 +502,24 @@ function todoScreen(w, editing = false) {
       e.currentTarget.parentElement.querySelector('b').textContent = reps(s);
     } }, by > 0 ? '+' : '−');
 
-  const rows = groups(w).map((g) => h('div', { class: 'item' },
-    h('div', { class: 'plan' }, thumb(g[0].exercise_name), h('div', {}, h('h2', {}, g[0].exercise_name), newToday(w, g[0].exercise_id))),
-    howTo(g[0].exercise_name, g.map((s) => s.planned)) && h('p', { class: 'quiet how' }, howTo(g[0].exercise_name, g.map((s) => s.planned))),
+  // The skill set gets its own small heading inside the exercise
+  const rungOf = (sets) => placeOf(sets[0].exercise_name)?.i ?? 0;
+  const tip = (sets) => { const text = howTo(sets[0].exercise_name, sets.map((s) => s.planned)); return text && h('p', { class: 'quiet how' }, text); };
+  const rows = groups(w).map((g) => ({ g, own: parts(g) })).map(({ g, own }) => h('div', { class: 'item' },
+    h('div', { class: 'plan' }, thumb(g[0].exercise_name), h('div', {}, h('h2', {}, [...own].sort((a, b) => rungOf(a) - rungOf(b))[0][0].exercise_name), newToday(w, g[0].exercise_id))),
+    own.length === 1 && tip(g),
     h('div', { class: g.length > 2 ? 'todo tall' : 'todo' }, g.flatMap((s, i) => {
-      if (editing) return [h('div', { class: 'change' }, step(s, -1, 'Fewer'), h('b', {}, reps(s)), step(s, 1, 'More'))];
+      const part = own.length > 1 && own.find((p) => p[0] === s);
+      const head = part ? [h('div', { class: 'part' }, h('h3', {}, s.exercise_name, rungOf(part) === Math.max(...own.map(rungOf)) && h('small', {}, part.length > 1 ? 'Skill sets' : 'Skill set')), tip(part))] : [];
+      if (editing) return [...head, h('div', { class: 'change' }, step(s, -1, 'Fewer'), h('b', {}, reps(s)), step(s, 1, 'More'))];
       const box = h('button', { type: 'button', class: 'tick', 'aria-label': `${s.exercise_name} set ${s.set_no}, ${reps(s)} ${unit(s)}`,
         onclick: () => tap(s, g[i - 1], g[i + 1]) }, h('span', { class: 'check' }),
         h('span', { class: 'what' }, h('small', {}, `Set ${s.set_no}`), h('span', {}, h('b', {}, reps(s)), ` ${unit(s)}`)));
       boxes.set(s, box);
-      if (i === g.length - 1) return [box];
+      if (i === g.length - 1) return [...head, box];
       const rest = h('div', { class: 'rest' }, h('small', {}, 'Rest'), h('span'));
       rests.set(setId(s), { el: rest, long: s.rest ?? REST });
-      return [box, rest];
+      return [...head, box, rest];
     }))));
   paint();
   if (!editing) runRest();
@@ -543,7 +555,7 @@ function historyScreen() {
   return [h('h1', {}, 'History'), ...days.map((w) => w.missed ? h('div', { class: 'item' }, title(w), h('p', { class: 'quiet' }, 'Missed.')) : h('div', { class: 'item' },
     title(w),
     h('p', { class: 'quiet' }, [`Energy ${w.energy} out of 10`, w.effort != null && `Felt ${effortWord(w.effort).toLowerCase()}, ${w.effort} out of 10`, w.note, status[w.status], w.pending && 'Saved on this phone'].filter(Boolean).join('. ') + '.'),
-    groups(w).map((g) => {
+    groups(w).flatMap(parts).map((g) => {
       const plan = inWords(g.map((s) => s.planned), g[0].unit);
       const did = inWords(g.map((s) => s.actual), g[0].unit);
       return h('p', { class: 'did' }, h('strong', {}, g[0].exercise_name), h('br'),
@@ -589,16 +601,16 @@ function goalScreen() {
   if (!exercises.length) return [h('h1', {}, 'End goal'), h('p', {}, 'Add an exercise in Settings first.')];
   const date = today();
   const workoutDays = settings.workout_days;
-  const waiting = goalFinished(saved, workouts, date) || !saved?.total || exercises.some((e) => !saved.items.some((i) => i.exercise_id === e.id && i.pace));
+  const waiting = goalFinished(saved, workouts, date) || !saved?.total || exercises.some((e) => !saved.items.some((i) => i.exercise_id === e.id && goalFits(i)));
   const goal = waiting ? buildGoal(saved, exercises, { today: date, workoutDays, workouts }) : saved;
   askGoal();
 
   const done = Math.min(goal.total, goalDone(goal, workouts));
   const items = exercises.map((exercise) => {
     const i = goal.items.find((x) => x.exercise_id === exercise.id);
-    const end = { name: i.name, targets: i.goal };
+    const end = { name: i.name, targets: i.goal, skill: i.skill };
     const ready = readiness(exercise, workouts, { days: workoutDays.length, today: date, goalReps: i.own && i.name === exercise.name ? Math.max(...i.goal) : 0 });
-    const reached = isReached(exercise, end);
+    const reached = isReached(exercise, end, i.own);
     const ups = movesTo(exercise, end, workoutDays.length, i.own);
     const earned = Math.min(1, ready.clean / ready.need); // how much of the next move is done
     // Without an own goal this lands with the last box
@@ -627,7 +639,7 @@ function boxesView(goal, done, items, about) {
   const next = (i) => {
     if (i.reached) return 'You reached this goal.';
     if (!i.ready.next) return 'Keep these numbers going.';
-    const words = { rep: 'more reps', set: 'one more set', step: i.ready.next.name }[i.ready.next.kind];
+    const words = moveText(i.ready.next, i.exercise);
     const more = i.ready.need - i.ready.clean;
     return `Next: ${words}, ${more <= 0 ? 'on your next good day' : `after ${more} more good ${unitWord(more, 'workouts')}`}.`;
   };
@@ -636,8 +648,21 @@ function boxesView(goal, done, items, about) {
     h('h2', { class: 'where' }, done < goal.total && last ? `You in ${monthOf(last)}` : 'Your goals'),
     h('p', { class: 'quiet' }, `This is an AI estimate, if you train on your workout days. ${about}`),
     ...items.map((i) => h('div', { class: 'item' }, h('div', { class: 'plan' }, thumb(i.exercise.name), h('div', {},
-      h('h2', {}, i.name), h('p', { class: 'aim' }, inWords(i.goal, i.exercise.unit)),
-      h('p', { class: 'quiet' }, `Now ${i.name === i.exercise.name ? '' : `${i.exercise.name}, `}${inWords(i.exercise.targets, i.exercise.unit)}.`), h('p', { class: 'quiet' }, next(i))))))];
+      h('h2', {}, front(i.end).name), h('p', { class: 'aim' }, inWords(front(i.end).targets, unitOf(front(i.end).name, i.exercise.unit))),
+      h('p', { class: 'quiet' }, `Now ${front(i.end).name === i.exercise.name ? '' : `${i.exercise.name}, `}${inWords(i.exercise.targets, unitOf(i.exercise.name, i.exercise.unit))}${skillOf(i.exercise) ? `, and ${named(skillOf(i.exercise))}` : ''}.`),
+      h('p', { class: 'quiet' }, next(i)))), skillPath(i.exercise)))];
+}
+
+const front = (x) => skillOf(x) ?? x; // the hardest thing in it
+
+// The road to the big skill, with the version being built in bold
+function skillPath(e) {
+  const path = pathOf(e.name);
+  if (!path.length) return null;
+  const skill = skillOf(e);
+  const step = placeOf(e.name).step;
+  return h('p', { class: 'quiet path' }, h('b', {}, 'Skill path: '), ...path.flatMap((name, n) => [n ? ', then ' : '', name === skill?.name ? h('strong', {}, name) : n ? name.toLowerCase().replace(/\b([lv])-sits/, (x) => x[0].toUpperCase() + x.slice(1)) : name]), '. ',
+    skill ? '' : `The first one starts as one small extra set when you reach ${Math.max(e.targets.length, mostSets(store.settings.workout_days.length))} sets of ${enough(step)}.`);
 }
 
 function graphView(items, about, waiting) {
@@ -647,9 +672,9 @@ function graphView(items, about, waiting) {
     const line = i.left == null ? 'AI estimate: this one is very far away, so a smaller goal first may feel better.' : '';
     const closed = () => foot.replaceChildren(...(line ? [h('p', { class: 'quiet' }, line)] : []), ...(waiting ? [] : [h('button', { type: 'button', class: 'link', onclick: opened }, i.reached ? 'Set a new goal' : 'Change goal')]));
     const opened = () => {
-      const input = h('input', { type: 'number', inputmode: 'numeric', min: 1, max: 1000, value: i.name === name ? Math.max(...i.goal) : Math.max(...now) + 5 });
+      const input = h('input', { type: 'number', inputmode: 'numeric', min: 1, max: 1000, value: i.name === name && !i.skill ? Math.max(...i.goal) : Math.max(...now) + 5 });
       foot.replaceChildren(h('form', { class: 'goal-form', onsubmit: act(() => saveGoal(i, Number(input.value))) },
-        h('label', {}, `${name}: ${unit === 'reps' ? 'reps' : 'minutes'} you want in every set`, input),
+        h('label', {}, `${name}: ${unitOf(name, unit)} you want in every normal set`, input),
         h('div', { class: 'row' }, h('button', { type: 'button', onclick: closed }, 'Cancel'), h('button', { class: 'main' }, 'Save goal'))));
       input.focus();
     };
@@ -658,8 +683,8 @@ function graphView(items, about, waiting) {
     const did = store.workouts.filter((w) => w.status === 'done' && w.workout_date >= i.since).length;
     return h('div', { class: 'item' }, h('div', { class: 'plan' }, thumb(name), h('h2', {}, name)),
       chart({ name, reached: i.reached, across: did / (did + (i.left ?? did * 9 + 60)), up: (ups + i.earned) / Math.max(1, ups + (i.ups ?? 60)), moving: did > 0,
-        now: inWords(now, unit), title: i.reached ? 'Goal reached' : i.when && !waiting ? `Goal, ${monthOf(i.when)}` : 'Goal',
-        goal: `${i.name === name ? '' : `${i.name}, `}${inWords(i.goal, unit)}` }), foot);
+        now: skillOf(i.exercise) ? named(skillOf(i.exercise)) : inWords(now, unitOf(name, unit)), title: i.reached ? 'Goal reached' : i.when && !waiting ? `Goal, ${monthOf(i.when)}` : 'Goal',
+        goal: front(i.end).name === name ? inWords(i.goal, unitOf(name, unit)) : named(front(i.end)) }), foot);
   })];
 }
 
@@ -667,9 +692,9 @@ async function saveGoal(item, reps) {
   if (!Number.isInteger(reps) || reps < 1 || reps > 1000) throw new Error('Use a whole number from 1 to 1000.');
   if (!navigator.onLine) throw new Error('Changing a goal needs internet.');
   const now = item.exercise.targets;
-  if (now.every((n) => n >= reps)) throw new Error(`You already do ${inWords(now, item.exercise.unit)}. Pick a higher number.`);
+  if (now.every((n) => n >= reps)) throw new Error(`You already do ${inWords(now, unitOf(item.exercise.name, item.exercise.unit))}. Pick a higher number.`);
   const latest = await ok(db.from('goals').select('*').single());
-  const items = latest.items.map((i) => (i.exercise_id === item.exercise_id ? { ...i, name: item.exercise.name, goal: ownGoal(now, reps), own: true } : i));
+  const items = latest.items.map((i) => (i.exercise_id === item.exercise_id ? { ...i, name: item.exercise.name, goal: ownGoal(now, reps), skill: null, own: true } : i));
   await ok(db.from('goals').update({ items }).eq('user_id', latest.user_id));
   store.goal = { ...latest, items };
   keep();
@@ -758,7 +783,7 @@ function settingsScreen() {
       type: 'button', 'aria-pressed': String(days.has(i + 1)),
       onclick: (e) => { days[days.has(i + 1) ? 'delete' : 'add'](i + 1); e.currentTarget.setAttribute('aria-pressed', String(days.has(i + 1))); hintDays(); advice.replaceChildren(); },
     }, name))), dayHint,
-    h('h2', {}, 'Full numbers'), h('p', { class: 'quiet' }, 'Reps for each set on a normal day. The app raises these for you, and changes the name when you move to a harder version.'), box,
+    h('h2', {}, 'Full numbers'), h('p', { class: 'quiet' }, 'Reps for each set on a normal day. The app raises these for you. Skill sets are added by the app, next to these.'), box,
     button('Add exercise', async () => { rows.push({ name: '', targets: [5, 5] }); draw(); }),
     advice, button('Save', () => save(false), { class: 'main' }),
     h('div', { class: 'row' }, button('Export my data', exportData), button('Sign out', signOut))];

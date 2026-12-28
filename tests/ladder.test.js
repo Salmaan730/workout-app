@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { addDays, painSkips, restFor, todayIn } from '../supabase/functions/plan/rules.js';
-import { LADDERS, forecast, isReached, mostSets, movesFor, movesTo, placeOf, readiness } from '../supabase/functions/plan/ladder.js';
+import { LADDERS, enough, forecast, isReached, mostSets, movesFor, movesTo, pathOf, placeOf, readiness, setCount, skillFirst, skillOf, unitOf, usualMove } from '../supabase/functions/plan/ladder.js';
 import { buildPlan } from '../supabase/functions/plan/planner.js';
 
 const TODAY = todayIn('Africa/Johannesburg');
@@ -13,27 +13,58 @@ const ready = (e, workouts) => readiness(e, workouts, { days: 3, today: TODAY })
 const settings = { workout_days: [1, 2, 3, 4, 5, 6, 7], timezone: 'Africa/Johannesburg' };
 
 test('every ladder is in order and found by name', () => {
-  for (const l of LADDERS) for (const s of l.steps) { assert.equal(placeOf(s.name).step, s); assert.ok(s.low < s.high); assert.ok(l.match.test(s.name)); }
+  const names = LADDERS.flat().map((s) => s.name);
+  assert.equal(new Set(names).size, names.length);
+  for (const s of LADDERS.flat()) { assert.equal(placeOf(s.name).step, s); assert.ok(s.low < s.high && enough(s) > s.low); assert.ok(s.name.length <= 60); }
   assert.equal(placeOf('push ups').step.name, 'Pushups');
-  assert.equal(placeOf('Backpack squats, 10 kg').kg, 10);
   assert.equal(placeOf('Plank hold'), null);
+  assert.deepEqual(LADDERS.map((l) => l.at(-1).name), ['One-arm pullups', 'One-arm pushups', 'Pistol squats', 'V-sits', 'Raised one-leg glute bridges']);
+  assert.equal(pathOf('Pushups').at(-1), 'One-arm pushups');
+  assert.deepEqual([unitOf('L-sits'), unitOf('Pushups'), unitOf('Running', 'minutes')], ['seconds', 'reps', 'minutes']);
 });
 
-test('reps first, then a set, then a harder version, then weight', () => {
-  assert.deepEqual([1, 2, 3, 5, 7].map(mostSets), [4, 4, 3, 2, 2]);
+test('reps first, then sets up to four', () => {
+  assert.deepEqual([1, 2, 3, 4, 5, 7].map(mostSets), [4, 4, 4, 3, 2, 2]);
   assert.deepEqual(kinds(ex('Pushups', [6, 6])), ['rep']);
   assert.deepEqual(kinds(ex('Pushups', [6, 6]), { allowSet: true }), ['rep', 'set']);
   assert.deepEqual(kinds(ex('Pullups', [1, 1])), ['rep', 'set']); // so few reps that a set helps at once
-  assert.deepEqual(kinds(ex('Pushups', [12, 12])), ['set']);
-  const up = movesFor(ex('Pushups', [12, 12, 12]), { days: 3 });
-  assert.deepEqual(up, [{ kind: 'step', name: 'Feet-raised pushups', targets: [6, 6, 6] }]);
-  assert.equal(movesFor(ex('Pause squats', [15, 15, 15]), { days: 3 })[0].name, 'Backpack squats, 5 kg');
-  assert.equal(movesFor(ex('Backpack squats, 5 kg', [20, 20, 20]), { days: 3 })[0].name, 'Backpack squats, 10 kg');
-  assert.deepEqual(kinds(ex('Backpack squats, 30 kg', [20, 20, 20])), []);
-  assert.deepEqual(kinds(ex('Pushups', [12, 12, 12]), { goalReps: 30 }), ['rep']); // an own goal keeps the exercise
-  assert.deepEqual(movesFor(ex('Pushups', [7, 6]), { days: 3 })[0].targets, [7, 7]);
-  assert.deepEqual(movesFor(ex('Pushups', [6, 6]), { days: 3, easy: true })[0].targets, [7, 7]);
+  assert.deepEqual(kinds(ex('Pushups', [12, 12, 12])), ['set']);
+  assert.deepEqual(kinds(ex('Pushups', [9, 9, 9, 9]), { goalReps: 30 }), ['rep']); // an own goal comes first
+  assert.deepEqual(movesFor(ex('Pushups', [7, 6, 6]), { days: 3 })[0].targets, [7, 7, 7]);
+  assert.deepEqual(movesFor(ex('Pullups', [4, 4]), { days: 3 })[0].targets, [5, 4]); // hard moves go up one set at a time
+  assert.deepEqual(movesFor(ex('Pushups', [6, 6, 6]), { days: 3, easy: true })[0].targets, [7, 7, 7]);
   assert.deepEqual(movesFor(ex('Pushups', [6, 6]), { days: 3, did: [8, 15] })[0].targets, [8, 9]);
+});
+
+test('a skill starts as one small extra set and the normal sets stay', () => {
+  const step = (e) => movesFor(e, { days: 3 }).find((m) => m.kind === 'step');
+  assert.equal(step(ex('Pushups', [9, 9, 9, 8])), undefined);
+  const first = step(ex('Pushups', [9, 9, 9, 9]));
+  assert.deepEqual([first.targets, first.skill], [[9, 9, 9, 9], { name: 'Feet-raised pushups', targets: [5] }]);
+  const grow = (targets, skill) => ({ ...ex('Pushups', targets), skill: { name: 'Feet-raised pushups', targets: skill } });
+  assert.deepEqual(movesFor(grow([9, 9, 9, 9], [5]), { days: 3 }).map((m) => m.kind), ['rep', 'skill']);
+  assert.deepEqual(movesFor(grow([9, 9, 9, 9], [5]), { days: 3 })[1].skill.targets, [6]);
+  assert.deepEqual([step(grow([9, 9, 9, 9], [8])).targets, step(grow([9, 9, 9, 9], [8])).skill.targets], [[9, 9, 9], [8, 6]]); // one set changes over
+  const over = step(grow([12], [8, 8, 8, 8]));
+  assert.deepEqual([over.name, over.targets, over.skill], ['Feet-raised pushups', [8, 8, 8, 8], { name: 'Archer pushups', targets: [3] }]);
+  assert.deepEqual([5, 6, 7].map((n) => skillFirst({ name: 'Feet-raised pushups', targets: [n] })), [false, false, true]);
+  assert.equal(skillOf({ name: 'Squats', targets: [9], skill: { name: 'Archer pushups', targets: [3] } }), null); // renamed
+  assert.equal(step(ex('One-arm pushups', [8, 8, 8, 8])), undefined);
+});
+
+test('from the first pushup to one-arm pushups the number of sets never drops', () => {
+  for (const [name, targets] of [['Pullups', [1, 1]], ['Pushups', [6, 6]], ['Squats', [12, 12]], ['Hanging leg raises', [6, 6]], ['Glute bridges', [10, 10]]]) {
+    let e = ex(name, targets), sets = 2;
+    for (let i = 0; i < 200; i++) {
+      const m = usualMove(movesFor(e, { days: 3, allowSet: true }));
+      if (!m) break;
+      const now = setCount(m);
+      assert.ok(now >= sets && now <= sets + 1 || !m.skill && now === 4, `${m.name} ${sets} to ${now}`);
+      sets = now; e = { ...e, ...m };
+    }
+    assert.equal(e.name, LADDERS[placeOf(name).ladder].at(-1).name);
+    assert.equal(e.skill, null);
+  }
 });
 
 test('moving up takes good workouts at the same numbers', () => {
@@ -53,13 +84,15 @@ test('moving up takes good workouts at the same numbers', () => {
 
 test('looking ahead', () => {
   const p = ex('Pushups', [6, 6]);
-  assert.deepEqual(forecast(p, 26, 3), { name: 'Feet-raised pushups', targets: [9, 9, 8] });
-  assert.equal(movesTo(p, forecast(p, 26, 3), 3), 26);
+  const far = forecast(p, 26, 3);
+  assert.deepEqual([far.name, far.skill.name], ['Feet-raised pushups', 'Archer pushups']);
+  assert.equal(movesTo(p, far, 3), 26);
   assert.equal(movesTo(p, { name: 'Pushups', targets: [6, 6] }, 3), 0);
-  assert.ok(movesTo(p, { name: 'Pushups', targets: [30, 30] }, 3, true) > 40);
+  assert.ok(movesTo(p, { name: 'Pushups', targets: [30, 30] }, 3, true) > 15);
   assert.equal(movesTo(p, { name: 'Pushups', targets: [900, 900] }, 3, true), null);
   assert.equal(isReached(ex('Feet-raised pushups', [6, 6]), { name: 'Pushups', targets: [30, 30] }), true);
-  assert.equal(isReached(ex('Backpack squats, 5 kg', [20, 20]), { name: 'Backpack squats, 10 kg', targets: [10, 10] }), false);
+  const skill = (n) => ({ ...ex('Pushups', [9, 9, 9, 9]), skill: { name: 'Feet-raised pushups', targets: [n] } });
+  assert.deepEqual([isReached(skill(5), skill(7)), isReached(skill(7), skill(7)), isReached(ex('Pushups', [12, 12, 12, 12]), skill(5))], [false, true, false]);
 });
 
 test('the plan moves up only on a full day, one new set at most, and never on a sore spot', async () => {
@@ -68,14 +101,14 @@ test('the plan moves up only on a full day, one new set at most, and never on a 
   const plan = (input, askAI = null, workouts = history) => buildPlan({ settings: { ...settings }, exercises: [a, b], workouts }, input, askAI);
   settings.workout_days = [1, 2, 3, 4, 5, 6, 7];
   let p = await plan({ energy: 6 });
-  assert.deepEqual(p.moves.map((m) => [m.name, m.kind, m.targets]), [['Pushups', 'rep', [7, 6]], ['Squats', 'rep', [13, 12]]]); // seven days: two sets is plenty
-  assert.match(p.reason, /ready for more: Pushups 7 and 6, Squats 13 and 12/);
-  assert.deepEqual(p.workout_sets.map((s) => s.planned), [7, 6, 13, 12]);
+  assert.deepEqual(p.moves.map((m) => [m.name, m.kind, m.targets]), [['Pushups', 'rep', [7, 7]], ['Squats', 'rep', [13, 13]]]); // seven days: two sets is plenty
+  assert.match(p.reason, /ready for more: Pushups 7 and 7, Squats 13 and 13/);
+  assert.deepEqual(p.workout_sets.map((s) => s.planned), [7, 7, 13, 13]);
   assert.deepEqual((await plan({ energy: 3 })).moves, []);
   assert.deepEqual((await plan({ energy: 6, note: 'sore shoulder' })).moves.map((m) => m.exercise_id), ['b']);
   const ai = (move, reason) => async (c) => ({ reason, bonus_exercise: 0, exercises: c.exercises.map((e) => ({ number: e.number, skip: false, move, rest_seconds: 90 })) });
-  p = await plan({ energy: 6 }, ai('rep', 'Pushups go to 7 and 6 today.'));
-  assert.deepEqual([p.source, p.reason, p.moves.length], ['ai', 'Pushups go to 7 and 6 today.', 2]);
+  p = await plan({ energy: 6 }, ai('rep', 'Pushups go to 7 and 7 today.'));
+  assert.deepEqual([p.source, p.reason, p.moves.length], ['ai', 'Pushups go to 7 and 7 today.', 2]);
   p = await plan({ energy: 6 }, ai('step', 'Do 50 pushups today.')); // not allowed and not true
   assert.deepEqual([p.moves[0].kind, p.reason.includes('50')], ['rep', false]);
   assert.deepEqual((await plan({ energy: 6 }, ai('hold', 'Same again.'), history.slice(0, 2))).moves, []);
@@ -88,18 +121,38 @@ test('one new set in a workout, and a light start after two weeks away', async (
   const a = ex('Pullups', [1, 1], 'a'), b = ex('Pushups', [6, 6], 'b');
   const both = (n) => ({ ...did(a, n), workout_sets: [...did(a, n).workout_sets, ...did(b, n).workout_sets] });
   let p = await buildPlan({ settings: three, exercises: [a, b], workouts: [2, 5, 9, 16].map(both) }, { energy: 7 }, null);
-  assert.deepEqual(p.moves.map((m) => [m.kind, m.targets]), [['set', [1, 1, 1]], ['rep', [7, 6]]]);
+  assert.deepEqual(p.moves.map((m) => [m.kind, m.targets]), [['set', [1, 1, 1]], ['rep', [7, 7]]]);
   p = await buildPlan({ settings: three, exercises: [a, b], workouts: [20, 22, 24].map(both) }, { energy: 9 }, null);
   assert.deepEqual([p.moves, p.workout_sets.map((s) => s.planned)], [[], [1, 1, 4, 4]]);
   assert.match(p.reason, /Welcome back. After 20 days/);
 });
 
-test('glute bridges have two-leg steps, a short rest and stop for knee or back pain', () => {
-  assert.equal(movesFor(ex('Glute bridges', [20, 20, 20]), { days: 3 })[0].name, 'Pause glute bridges');
-  assert.equal(movesFor(ex('Feet-raised glute bridges', [15, 15, 15]), { days: 3 })[0].name, 'Backpack glute bridges, 5 kg');
+test('the plan puts the skill set last, then first, and leaves it out on a light day', async () => {
+  const today = new Date(TODAY + 'T00:00:00Z').getUTCDay() || 7;
+  const three = { ...settings, workout_days: [today, (today + 1) % 7 + 1, (today + 3) % 7 + 1] };
+  const plan = (e, input, workouts = []) => buildPlan({ settings: three, exercises: [e], workouts }, input, null);
+  const names = (p) => p.workout_sets.map((s) => `${s.exercise_name} ${s.planned}`);
+  const e = { ...ex('Pushups', [9, 9, 9, 9]), skill: null };
+  const opened = await plan(e, { energy: 6 }, [2, 4].map((n) => did(e, n)));
+  assert.deepEqual(names(opened), ['Pushups 9', 'Pushups 9', 'Pushups 9', 'Pushups 9', 'Feet-raised pushups 5']);
+  assert.deepEqual([opened.moves[0].kind, opened.moves[0].old_skill, opened.moves[0].skill.targets], ['step', null, [5]]);
+  assert.match(opened.reason, /ready for more: Feet-raised pushups 5/);
+  const strong = { ...e, skill: { name: 'Feet-raised pushups', targets: [7] } };
+  assert.equal(names(await plan(strong, { energy: 6 }))[0], 'Feet-raised pushups 7');
+  assert.deepEqual(names(await plan(strong, { energy: 3 })), Array(4).fill('Pushups 6'));
+  const w = (n, last = 7) => { const x = did(e, n); x.workout_sets.push({ exercise_id: 'x', exercise_name: 'Feet-raised pushups', set_no: 5, planned: 7, actual: last }); return x; };
+  assert.deepEqual((await plan(strong, { energy: 6 }, [w(2), w(4)])).moves[0].skill.targets, [8]);
+  assert.deepEqual((await plan(strong, { energy: 6 }, [w(2, 5), w(4)])).moves, []); // a missed skill set waits
+  const holds = { ...ex('Hanging leg raises', [9, 9, 9, 9]), skill: { name: 'Tuck L-sits', targets: [5] } };
+  assert.deepEqual((await plan(holds, { energy: 6 })).workout_sets.map((s) => s.unit), ['reps', 'reps', 'reps', 'reps', 'seconds']);
+});
+
+test('bridges rest briefly, and a sore spot also stops the skill', () => {
   assert.equal(restFor(ex('Glute bridges', [10, 10])).kind, 'light');
   assert.equal(restFor(ex('Feet-raised pushups', [6, 6])).kind, 'medium'); // "raised" is not a leg raise
+  assert.equal(restFor(ex('Archer pushups', [8])).kind, 'hard');
   const g = ex('Glute bridges', [10, 10], 'g');
   for (const note of ['my knee hurts', 'lower back pain', 'sore glutes', 'glute bridges hurt']) assert.ok(painSkips(note, [g]).has('g'), note);
   assert.ok(!painSkips('sore shoulder', [g]).has('g'));
+  assert.ok(painSkips('my wrist hurts', [ex('L-sits', [9], 'l')]).has('l'));
 });

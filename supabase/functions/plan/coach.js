@@ -1,7 +1,7 @@
 // The six month goal and the advice on settings. Used by the Edge Function and by the page.
 // The AI estimates the pace, the ladder in ladder.js turns that into numbers.
 import { addDays, isoDay, restFor, todayIn } from './rules.js';
-import { forecast, isReached, limitPace, usualPace } from './ladder.js';
+import { forecast, isReached, limitPace, skillOf, unitOf, usualPace } from './ladder.js';
 
 const DAY = 86400000;
 export const daysBetween = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / DAY);
@@ -26,6 +26,9 @@ export function dateAfter(count, workoutDays, today) {
   return date;
 }
 
+// Goals from before the skill sets are worked out again once
+export const goalFits = (item) => !!item?.pace && 'skill' in item;
+
 // `paces` maps an exercise id to the workouts it needs for each move up. The goal itself stays fixed, only the estimate moves.
 export function buildGoal(old, exercises, { today, workoutDays, workouts = [], paces = new Map(), note = '' }) {
   const fresh = !old?.total || goalFinished(old, workouts, today);
@@ -36,12 +39,13 @@ export function buildGoal(old, exercises, { today, workoutDays, workouts = [], p
   const items = exercises.map((e) => {
     const before = old?.items.find((i) => i.exercise_id === e.id);
     const pace = limitPace(paces.get(e.id) ?? before?.pace, e);
-    if (!fresh && before?.pace) return { ...before, pace };
-    const base = { exercise_id: e.id, since: fresh ? start_date : today, start_name: e.name, start: e.targets, pace };
+    if (!fresh && goalFits(before)) return { ...before, pace };
+    const kept = !fresh && before?.start_name ? { since: before.since, start_name: before.start_name, start: before.start } : { since: fresh ? start_date : today, start_name: e.name, start: e.targets };
+    const base = { exercise_id: e.id, ...kept, pace, skill: null };
     // A goal the person set stays until they change it
-    if (before?.own && !isReached(e, { name: before.name ?? e.name, targets: before.goal })) return { ...base, name: before.name ?? e.name, goal: before.goal, own: true };
+    if (before?.own && !isReached(e, { name: before.name ?? e.name, targets: before.goal }, true)) return { ...base, name: before.name ?? e.name, goal: before.goal, own: true };
     const end = forecast(e, Math.max(1, Math.round(left / pace)), days);
-    return { ...base, name: end.name, goal: ownGoal(end.targets, Math.round(sum(end.targets) / end.targets.length)) }; // the same reps in every set reads easier
+    return { ...base, name: end.name, skill: end.skill, goal: ownGoal(end.targets, Math.round(sum(end.targets) / end.targets.length)) }; // the same reps in every set reads easier
   });
   return { start_date, end_date: dateAfter(left, workoutDays.length ? workoutDays : [1], today), total, items, note };
 }
@@ -49,7 +53,7 @@ export function buildGoal(old, exercises, { today, workoutDays, workouts = [], p
 export function goalNeedsUpdate(goal, exercises, today, workouts = []) {
   return !goal?.total || goalFinished(goal, workouts, today) || daysBetween(goal.updated_at.slice(0, 10), today) >= 7
     || exercises.length !== goal.items.length
-    || exercises.some((e) => !goal.items.some((i) => i.exercise_id === e.id && i.pace));
+    || exercises.some((e) => !goal.items.some((i) => i.exercise_id === e.id && goalFits(i)));
 }
 
 async function ok(query) {
@@ -61,7 +65,7 @@ async function ok(query) {
 export async function makeGoal(db, askAI) {
   const [settings, exercises, workouts, old, events] = await Promise.all([
     ok(db.from('settings').select('workout_days, timezone').single()),
-    ok(db.from('exercises').select('id, name, unit, targets, position').eq('active', true).order('position')),
+    ok(db.from('exercises').select('id, name, unit, targets, skill, position').eq('active', true).order('position')),
     ok(db.from('workouts').select('workout_date, energy, status, effort, workout_sets(exercise_id, planned, actual)').order('workout_date', { ascending: false }).limit(200)),
     ok(db.from('goals').select('*').maybeSingle()),
     ok(db.from('progress_events').select('exercise_id, event_date')),
@@ -80,7 +84,7 @@ export async function makeGoal(db, askAI) {
     exercises: exercises.map((e, i) => {
       const sets = done.flatMap((w) => w.workout_sets).filter((s) => s.exercise_id === e.id);
       return {
-        number: i + 1, name: e.name, unit: e.unit, reps_now: e.targets, how_demanding: restFor(e).kind,
+        number: i + 1, name: e.name, unit: unitOf(e.name, e.unit), reps_now: e.targets, skill_set: skillOf(e), how_demanding: restFor(e).kind,
         fastest_pace: limitPace(1, e), usual_pace: usualPace(e), slowest_pace: 10,
         sets_finished: sets.filter((s) => s.actual >= s.planned).length, sets_planned: sets.length,
         times_it_went_up: events.filter((g) => g.exercise_id === e.id).length,
