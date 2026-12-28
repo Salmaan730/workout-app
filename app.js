@@ -373,7 +373,7 @@ async function askLater() {
 // ---- The list ----
 // Ticks stay on the phone until the workout is finished, so every tap can be undone.
 const ticksKey = (date) => `ticks-${store.user}-${date}`;
-const readTicks = (date) => ({ done: {}, reps: {}, rest: null, ...JSON.parse(localStorage.getItem(ticksKey(date)) ?? '{}') });
+const readTicks = (date) => ({ done: {}, reps: {}, rests: {}, ...JSON.parse(localStorage.getItem(ticksKey(date)) ?? '{}') });
 const setId = (s) => `${s.exercise_id}-${s.set_no}`;
 const clockText = (seconds) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 
@@ -450,33 +450,38 @@ function todoScreen(w, editing = false) {
       ...(w.status === 'planned' && !count() && !editing ? [button('Change energy', async () => { stopClock(); view.replaceChildren(...checkIn(w)); }, { class: 'link' })] : []));
   };
   const paintRest = () => {
-    const left = t.rest ? Math.max(0, Math.ceil((t.rest.until - Date.now()) / 1000)) : null;
+    const running = Object.entries(t.rests).filter(([, r]) => r.until > Date.now()).sort(([, a], [, b]) => b.from - a.from);
     for (const [id, { el, long }] of rests) {
-      const on = t.rest?.id === id;
+      const mine = t.rests[id];
+      const on = !!mine;
+      const left = on ? Math.max(0, Math.ceil((mine.until - Date.now()) / 1000)) : null;
+      const calmest = !!left && running[0]?.[0] === id; // one breath to follow, on the newest timer
       el.classList.toggle('on', on);
-      el.firstChild.textContent = on && left ? (Math.floor(Math.max(0, long - left) / 4) % 2 ? 'Breathe out' : 'Breathe in') : 'Rest';
-      el.classList.toggle('breathing', !!(on && left));
+      el.firstChild.textContent = calmest ? (Math.floor(Math.max(0, long - left) / 4) % 2 ? 'Breathe out' : 'Breathe in') : 'Rest';
+      el.classList.toggle('breathing', calmest);
       el.lastChild.textContent = !on ? clockText(long) : left ? clockText(left) : 'Go';
+      if (left === 0 && !mine.rung) { mine.rung = true; save(); navigator.vibrate?.(300); }
     }
-    calm(!!left);
-    if (left === 0 && !t.rest.rung) { t.rest.rung = true; save(); navigator.vibrate?.(300); }
-    if (!left) { clearInterval(clock); awake?.then((lock) => lock?.release()).catch(() => {}); awake = null; }
+    calm(running.length > 0);
+    if (!running.length) { clearInterval(clock); awake?.then((lock) => lock?.release()).catch(() => {}); awake = null; }
   };
   const runRest = () => {
     clearInterval(clock);
     paintRest();
-    if (!t.rest || t.rest.until <= Date.now()) return;
+    if (!Object.values(t.rests).some((r) => r.until > Date.now())) return;
     clock = setInterval(paintRest, 250);
     awake ??= navigator.wakeLock?.request('screen').catch(() => null); // keeps the screen on while resting
   };
   const redraw = (edit) => { stopClock(); view.replaceChildren(...todoScreen(w, edit).filter(Boolean)); };
 
-  const tap = (s, next) => {
+  // Every set has its own timer, so several can count at once. Starting the next set ends the rest before it.
+  const tap = (s, before, next) => {
     const id = setId(s);
     sure = false;
-    if (t.done[id]) { delete t.done[id]; t.rest = null; } else {
+    if (t.done[id]) { delete t.done[id]; delete t.rests[id]; } else {
       t.done[id] = true;
-      t.rest = next && !t.done[setId(next)] ? { id, until: Date.now() + (s.rest ?? REST) * 1000 } : null;
+      if (before) delete t.rests[setId(before)];
+      if (next && !t.done[setId(next)]) t.rests[id] = { from: Date.now(), until: Date.now() + (s.rest ?? REST) * 1000 };
     }
     save();
     if (w.status === 'planned') { w = { ...w, status: 'started' }; putWorkout(w); refresh(); }
@@ -496,7 +501,7 @@ function todoScreen(w, editing = false) {
     h('div', { class: g.length > 2 ? 'todo tall' : 'todo' }, g.flatMap((s, i) => {
       if (editing) return [h('div', { class: 'change' }, step(s, -1, 'Fewer'), h('b', {}, reps(s)), step(s, 1, 'More'))];
       const box = h('button', { type: 'button', class: 'tick', 'aria-label': `${s.exercise_name} set ${s.set_no}, ${reps(s)} ${unit(s)}`,
-        onclick: () => tap(s, g[i + 1]) }, h('span', { class: 'check' }),
+        onclick: () => tap(s, g[i - 1], g[i + 1]) }, h('span', { class: 'check' }),
         h('span', { class: 'what' }, h('small', {}, `Set ${s.set_no}`), h('span', {}, h('b', {}, reps(s)), ` ${unit(s)}`)));
       boxes.set(s, box);
       if (i === g.length - 1) return [box];

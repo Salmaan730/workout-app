@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { addDays, todayIn } from '../supabase/functions/plan/rules.js';
+import { addDays, painSkips, restFor, todayIn } from '../supabase/functions/plan/rules.js';
 import { LADDERS, forecast, isReached, mostSets, movesFor, movesTo, placeOf, readiness } from '../supabase/functions/plan/ladder.js';
 import { buildPlan } from '../supabase/functions/plan/planner.js';
 
@@ -92,4 +92,14 @@ test('one new set in a workout, and a light start after two weeks away', async (
   p = await buildPlan({ settings: three, exercises: [a, b], workouts: [20, 22, 24].map(both) }, { energy: 9 }, null);
   assert.deepEqual([p.moves, p.workout_sets.map((s) => s.planned)], [[], [1, 1, 4, 4]]);
   assert.match(p.reason, /Welcome back. After 20 days/);
+});
+
+test('glute bridges have two-leg steps, a short rest and stop for knee or back pain', () => {
+  assert.equal(movesFor(ex('Glute bridges', [20, 20, 20]), { days: 3 })[0].name, 'Pause glute bridges');
+  assert.equal(movesFor(ex('Feet-raised glute bridges', [15, 15, 15]), { days: 3 })[0].name, 'Backpack glute bridges, 5 kg');
+  assert.equal(restFor(ex('Glute bridges', [10, 10])).kind, 'light');
+  assert.equal(restFor(ex('Feet-raised pushups', [6, 6])).kind, 'medium'); // "raised" is not a leg raise
+  const g = ex('Glute bridges', [10, 10], 'g');
+  for (const note of ['my knee hurts', 'lower back pain', 'sore glutes', 'glute bridges hurt']) assert.ok(painSkips(note, [g]).has('g'), note);
+  assert.ok(!painSkips('sore shoulder', [g]).has('g'));
 });

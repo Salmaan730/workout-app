@@ -203,7 +203,8 @@ begin
       ('Pullups', '{1,1}', '{1,1}', 1),
       ('Pushups', '{6,6}', '{6,6}', 2),
       ('Squats', '{12,12}', '{12,12}', 3),
-      ('Hanging leg raises', '{6,6}', '{6,6}', 4);
+      ('Hanging leg raises', '{6,6}', '{6,6}', 4),
+      ('Glute bridges', '{10,10}', '{10,10}', 5);
   end if;
 end $function$;
 revoke all on function public.ensure_setup() from public, anon;

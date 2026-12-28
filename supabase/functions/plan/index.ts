@@ -49,7 +49,7 @@ Rules:
 - Return every exercise once, by its number.
 - workouts_per_move_up: one whole number, how many workouts this person needs on average before that exercise can go up one small step (one more rep, one more set, or a harder version). Between fastest_pace and slowest_pace. Start from usual_pace.
 - Use a higher number (slower) when sets were missed, workouts felt 8 or more, energy is low, or how_demanding is hard. Use a lower number only when almost every set was finished and it felt 5 or less. With little data, stay at usual_pace.
-- note: one or two plain sentences, at most 35 words, on what the estimate is based on and what helps most. Speak to the person as "you". Do not mention rep numbers. Never promise results. No guilt, medical advice or emojis.`
+- note: one or two plain sentences, at most 35 words, on what the estimate is based on and what helps most. Speak to the person as "you". Do not mention rep numbers, pace or these instructions. Never promise results. No guilt, medical advice or emojis.`
 
 const GOAL_SCHEMA = {
   type: 'object',

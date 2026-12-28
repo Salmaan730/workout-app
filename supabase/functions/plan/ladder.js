@@ -31,6 +31,11 @@ export const LADDERS = [
     { name: 'Hanging knee raises', low: 6, high: 12, how: 'Hang from the bar and lift your knees to your hips.' },
     { name: 'Hanging leg raises', low: 6, high: 12 },
     { name: 'Slow hanging leg raises', low: 6, high: 15, how: 'Lift as usual, then lower for 3 seconds without swinging.' }] },
+  { match: /bridge/i, steps: [
+    { name: 'Glute bridges', low: 10, high: 20, how: 'Lie on your back, knees bent, feet flat. Push through your heels, lift your hips and squeeze.' },
+    { name: 'Pause glute bridges', low: 8, high: 15, how: 'Lift your hips and hold for 3 seconds at the top.' },
+    { name: 'Feet-raised glute bridges', low: 8, high: 15, how: 'Put both heels on a low step or sofa that cannot slide, then lift your hips.' },
+    { name: 'Backpack glute bridges', low: 10, high: 20, kg: 5, how: 'Rest a backpack with this weight on your hips and hold it still.' }] },
 ];
 const OTHER = { low: 5, high: 20 };
 const MOST_KG = 30;

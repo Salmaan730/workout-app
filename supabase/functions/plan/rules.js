@@ -46,9 +46,9 @@ const NO_PAIN = /\b(no|not|without|isn'?t|aren'?t|doesn'?t|don'?t|never)\b[^,.;]
 const TIRED = /\b(tired\w*|exhaust\w*|fatigue\w*|sleepy|weak|lazy|heavy|unmotivated|low energy)\b/i;
 const PARTS = [
   [/\b(shoulders?|elbows?|wrists?|arms?|forearms?|biceps?|triceps?|chest|hands?|fingers?|neck)\b/i, /pull|chin|row|push|press|dip|hang/i],
-  [/\b(knees?|ankles?|foot|feet|cal(f|ves)|quads?|thighs?|hamstrings?|glutes?|legs?|shins?|toes?|hips?)\b/i, /squat|lunge|step|jump|run|cal(f|ves)/i],
+  [/\b(knees?|ankles?|foot|feet|cal(f|ves)|quads?|thighs?|hamstrings?|glutes?|legs?|shins?|toes?|hips?)\b/i, /squat|lunge|step|jump|run|cal(f|ves)|bridge/i],
   [/\b(hips?|groin|legs?|stomach|abs?|abdomen|abdominals?|core|ribs?)\b/i, /(leg|knee) ?raise|sit.?up|crunch|plank/i],
-  [/\b(back|spine)\b/i, /pull|chin|row|squat|lunge|(leg|knee) ?raise|sit.?up|crunch|plank/i],
+  [/\b(back|spine)\b/i, /pull|chin|row|squat|lunge|(leg|knee) ?raise|sit.?up|crunch|plank|bridge/i],
 ];
 const phrases = (note) => (note || '').split(/[.,;!\n]|\bbut\b/i);
 const letters = (s) => s.toLowerCase().replace(/[^a-z]/g, '');
@@ -78,7 +78,7 @@ export function mayHurt(note, exercises) {
 
 // ---- Rest between two sets, in seconds. The AI picks inside these limits. ----
 const HARD = /pull.?up|chin.?up|dip|muscle.?up|hanging|pistol|handstand/i;
-const LIGHT = /plank|crunch|sit.?up|calf|raise|curl|stretch/i;
+const LIGHT = /plank|crunch|sit.?up|calf|raises?\b|curl|stretch|bridge/i;
 export function restFor(exercise, { effort = null, missed = false } = {}) {
   const few = exercise.unit !== 'minutes' && Math.max(...exercise.targets) <= 5;
   const kind = HARD.test(exercise.name) ? 'hard' : LIGHT.test(exercise.name) ? 'light' : few ? 'hard' : 'medium';
