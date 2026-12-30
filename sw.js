@@ -1,8 +1,8 @@
 // Keeps a copy of the app on the phone so it opens without internet.
 // Online, the newest version always wins. Pictures are kept: change CACHE when you replace one. Your data never passes through here.
-const CACHE = 'workout-v12';
+const CACHE = 'workout-v13';
 const LIBRARY = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.121.0/dist/umd/supabase.js';
-const FILES = ['./', 'style.css', 'app.js', 'streak.js', 'manifest.webmanifest', 'icons/icon-180.png', 'icons/icon-192.png',
+const FILES = ['./', 'style.css', 'app.js', 'streak.js', 'manifest.webmanifest', 'privacy.html', 'icons/icon-180.png', 'icons/icon-192.png',
   'supabase/functions/plan/rules.js', 'supabase/functions/plan/ladder.js', 'supabase/functions/plan/planner.js', 'supabase/functions/plan/coach.js', LIBRARY,
   ...['pullups', 'pushups', 'squats', 'leg-raises', 'bridges', 'other', 'welcome', 'rest', 'done'].map((n) => `images/${n}.webp`)];
 
@@ -20,7 +20,7 @@ self.addEventListener('fetch', (e) => {
 
 async function answer(e, request) {
   const cache = await caches.open(CACHE);
-  const key = request.mode === 'navigate' ? './' : request.url.split('?')[0];
+  const key = request.mode === 'navigate' && !request.url.includes('privacy.html') ? './' : request.url.split(/[?#]/)[0];
   const saved = await cache.match(key);
   if (saved && (request.url === LIBRARY || key.includes('/images/'))) return saved; // these do not change
   const fresh = fetch(request.mode === 'navigate' ? request : new Request(request, { cache: 'no-cache' })).then((r) => {

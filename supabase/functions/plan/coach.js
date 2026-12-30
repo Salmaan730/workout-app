@@ -44,7 +44,7 @@ export function buildGoal(old, exercises, { today, workoutDays, workouts = [], p
     const base = { exercise_id: e.id, ...kept, pace, skill: null };
     // A goal the person set stays until they change it
     if (before?.own && !isReached(e, { name: before.name ?? e.name, targets: before.goal }, true)) return { ...base, name: before.name ?? e.name, goal: before.goal, own: true };
-    const end = forecast(e, Math.max(1, Math.round(left / pace)), days);
+    const end = forecast(e, left, days, pace);
     return { ...base, name: end.name, skill: end.skill, goal: ownGoal(end.targets, Math.round(sum(end.targets) / end.targets.length)) }; // the same reps in every set reads easier
   });
   return { start_date, end_date: dateAfter(left, workoutDays.length ? workoutDays : [1], today), total, items, note };

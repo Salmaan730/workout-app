@@ -1,8 +1,13 @@
 import { addDays, nextWorkoutDate, isoDay, todayIn } from './supabase/functions/plan/rules.js';
 import { buildPlan } from './supabase/functions/plan/planner.js';
 import { buildGoal, dateAfter, dayProblems, goalDone, goalFinished, goalFits, goalNeedsUpdate, ownGoal, settingsProblems, sum } from './supabase/functions/plan/coach.js';
-import { enough, howTo, isReached, mostSets, movesTo, pathOf, placeOf, readiness, setCount, skillOf, unitOf } from './supabase/functions/plan/ladder.js';
+import { enough, howTo, isReached, mostSets, movesTo, pathOf, placeOf, readiness, setCount, skillOf, startLevel, startMoves, unitOf } from './supabase/functions/plan/ladder.js';
 import { BOARD, board, lately, missedDays } from './streak.js';
+
+// Links in emails come back here. Supabase clears the address, so look at it first.
+const HOME = location.origin + location.pathname;
+const link = new URLSearchParams(location.hash.slice(1));
+let recovering = link.get('type') === 'recovery';
 
 // The publishable key is meant to be public. Row Level Security protects the data.
 const db = window.supabase.createClient('https://wenikctmqauntkixrgys.supabase.co', 'sb_publishable_2-wDdDYGKKtjJwuTNxLFTQ_OrBN9geu');
@@ -92,7 +97,7 @@ const named = (x) => `${x.name}, ${inWords(x.targets, unitOf(x.name))}`;
 
 // ---- Pictures ----
 // Matched by name, so a renamed exercise keeps its picture. Anything else gets the dumbbell.
-const PICTURES = [[/pull.?up|chin.?up/i, 'pullups'], [/push.?up|press.?up/i, 'pushups'], [/squat/i, 'squats'], [/(leg|knee).?raise|[lv]-sit/i, 'leg-raises'], [/bridge/i, 'bridges']];
+const PICTURES = [[/pull.?up|chin.?up/i, 'pullups'], [/push.?up|press.?up|handstand|planche/i, 'pushups'], [/squat/i, 'squats'], [/(leg|knee).?raise|[lv]-sit/i, 'leg-raises'], [/bridge/i, 'bridges']];
 const image = (name, props) => h('img', { src: `images/${name}.webp`, alt: '', onerror: (e) => e.target.remove(), ...props });
 const thumb = (exercise) => image(PICTURES.find(([words]) => words.test(exercise))?.[1] ?? 'other', { class: 'thumb', width: 72, height: 72 });
 const hero = (name, width, height) => image(name, { class: 'hero', width, height });
@@ -210,7 +215,10 @@ async function exchange() {
   if (!navigator.onLine) throw new Error('offline');
   const user = store.user;
   if ((await db.auth.getSession()).data.session?.user.id !== user) throw new Error('not signed in');
-  if (!store.settings) await ok(db.rpc('ensure_setup'));
+  if (!store.settings) { // someone new picks a starting level first
+    store.fresh = !await ok(db.from('settings').select('user_id').maybeSingle());
+    if (store.fresh) return;
+  }
   const ups = [];
   for (const w of store.workouts.filter((x) => x.pending).reverse()) { // oldest first
     const sent = JSON.stringify(w);
@@ -239,7 +247,7 @@ const visible = () => JSON.stringify([store.settings, store.exercises, store.eve
 
 async function refresh() {
   const before = visible();
-  if (await sync()) askLater();
+  if (await sync() && store?.settings) askLater();
   if (!store || tabs.hidden || tab === 'settings' || visible() === before) return;
   if (tab === 'today' && view.querySelector('.tick[aria-pressed="true"], .step, .energy')) return; // busy
   if (view.querySelector('.goal-form')) return;
@@ -261,6 +269,8 @@ function show(name = tab, toTop = true) {
     if (b.dataset.tab === tab) b.setAttribute('aria-current', 'page');
     else b.removeAttribute('aria-current');
   }
+  if (!store.settings && store.fresh) return startScreen();
+  tabs.hidden = corners.hidden = false;
   const content = !store.settings
     ? [h('h1', {}, 'Could not load'), h('p', {}, 'The first time needs internet. Check your signal and try again.'), button('Try again', refresh)]
     : { today: todayScreen, goal: goalScreen, history: historyScreen, settings: settingsScreen }[name]();
@@ -283,14 +293,113 @@ function loginScreen() {
   tabs.hidden = corners.hidden = true;
   document.querySelector('.bubble')?.remove();
   showNotice();
-  const email = h('input', { type: 'email', autocomplete: 'username', required: true });
+  const email = h('input', { type: 'email', autocomplete: 'username', required: true, value: typed });
   const password = h('input', { type: 'password', autocomplete: 'current-password', required: true });
   view.replaceChildren(hero('welcome', 528, 640), h('h1', {}, 'Workout'), h('form', {
+    onsubmit: act(async () => auth(await db.auth.signInWithPassword({ email: email.value.trim(), password: password.value }))),
+  }, h('label', {}, 'Email', email), h('label', {}, 'Password', password), h('button', { class: 'main' }, 'Sign in')),
+  h('div', { class: 'row' }, h('button', { type: 'button', onclick: () => { typed = email.value.trim(); signUpScreen(); } }, 'Create account'),
+    h('button', { type: 'button', class: 'link', onclick: () => { typed = email.value.trim(); forgotScreen(); } }, 'Forgot password?')), privacyLink());
+}
+
+// ---- Accounts ----
+let typed = ''; // the email, kept when going from one form to the other
+const LEAST = 8;
+const PROBLEMS = [[/invalid login/i, 'That email and password do not match.'], [/not confirmed/i, 'Open the link in the email we sent you first, then sign in.'],
+  [/signups? not allowed|signup.*disabled/i, 'New accounts are not open yet.'], [/rate limit|security purposes/i, 'Too many tries. Wait a while, then try again.'],
+  [/not authorized|sending/i, 'The email could not be sent. Try again later.'], [/different from the old/i, 'Pick a password you did not use before.'],
+  [/password/i, `Pick a stronger password, at least ${LEAST} characters.`]];
+function auth({ data, error }) {
+  if (error) { console.error(error); throw new Error(PROBLEMS.find(([words]) => words.test(error.message))?.[1] ?? error.message); }
+  return data;
+}
+const privacyLink = () => h('p', { class: 'quiet' }, h('a', { href: 'privacy.html' }, 'Privacy policy'));
+const newPassword = () => h('input', { type: 'password', autocomplete: 'new-password', required: true, minlength: LEAST });
+const agree = (...words) => h('label', { class: 'agree' }, h('input', { type: 'checkbox', required: true }), h('span', {}, ...words));
+const toLogin = () => h('button', { type: 'button', class: 'link', onclick: loginScreen }, 'Back to sign in');
+const checkEmail = (text) => { view.replaceChildren(h('h1', {}, 'Check your email'), h('p', {}, text), h('p', { class: 'quiet' }, 'Nothing there after a few minutes? Look in your spam folder.'), toLogin()); window.scrollTo(0, 0); };
+
+function signUpScreen() {
+  const email = h('input', { type: 'email', autocomplete: 'username', required: true, value: typed });
+  const password = newPassword();
+  view.replaceChildren(h('h1', {}, 'Create account'), h('form', {
     onsubmit: act(async () => {
-      const { error } = await db.auth.signInWithPassword({ email: email.value.trim(), password: password.value });
-      if (error) throw new Error(error.message);
+      typed = email.value.trim();
+      const { session } = auth(await db.auth.signUp({ email: typed, password: password.value,
+        options: { emailRedirectTo: HOME, data: { agreed_at: new Date().toISOString(), adult: true } } }));
+      if (!session) checkEmail(`If ${typed} is new here, we sent it a link. Open it to finish your account. If you already have an account, just sign in.`);
     }),
-  }, h('label', {}, 'Email', email), h('label', {}, 'Password', password), h('button', { class: 'main' }, 'Sign in')));
+  }, h('label', {}, 'Email', email), h('label', {}, `Password, at least ${LEAST} characters`, password),
+  agree('I am 18 or older.'),
+  agree('I agree to the ', h('a', { href: 'privacy.html', target: '_blank' }, 'privacy policy'), '. My workouts, energy and notes, also about pain, are saved and sent to an AI to plan my training.'),
+  h('button', { class: 'main' }, 'Create account')), toLogin());
+  window.scrollTo(0, 0);
+}
+
+function forgotScreen() {
+  const email = h('input', { type: 'email', autocomplete: 'username', required: true, value: typed });
+  view.replaceChildren(h('h1', {}, 'Forgot password'), h('p', {}, 'We send you a link to pick a new one.'), h('form', {
+    onsubmit: act(async () => {
+      typed = email.value.trim();
+      auth(await db.auth.resetPasswordForEmail(typed, { redirectTo: HOME }));
+      checkEmail(`If ${typed} has an account, we sent it a link. Open it to pick a new password.`);
+    }),
+  }, h('label', {}, 'Email', email), h('button', { class: 'main' }, 'Send the link')), toLogin());
+  window.scrollTo(0, 0);
+}
+
+function newPasswordScreen(id) {
+  tabs.hidden = corners.hidden = true;
+  const password = newPassword();
+  view.replaceChildren(h('h1', {}, 'New password'), h('form', {
+    onsubmit: act(async () => {
+      auth(await db.auth.updateUser({ password: password.value }));
+      recovering = false;
+      enter(id);
+      say('Your new password is saved.');
+    }),
+  }, h('label', {}, `New password, at least ${LEAST} characters`, password), h('button', { class: 'main' }, 'Save')));
+}
+
+// Once, for someone new: what can you do now?
+function startScreen() {
+  if (view.querySelector('.start')) return; // do not lose what they filled in
+  tabs.hidden = corners.hidden = true;
+  const first = { Pullups: 0, Pushups: 5, Squats: 15, 'Hanging leg raises': 0, 'Glute bridges': 15 };
+  const rows = startMoves.map(({ name, top }) => {
+    const words = (n) => { const s = startLevel(name, n); return s.name === name ? inWords(s.targets) : s.name; };
+    return { name, ...slider({ value: first[name], top, words, label: `${name} in one go`, ends: ['None', `${top} or more`], kind: 'level' }) };
+  });
+  view.replaceChildren(h('h1', { class: 'start' }, 'Where do you start?'),
+    h('p', {}, 'How many can you do in one go, with good form? A guess is fine. We start easier than that and build up.'),
+    ...rows.map((r) => h('div', { class: 'item' }, h('div', { class: 'plan' }, thumb(r.name), h('h2', {}, r.name)), r.el)),
+    h('p', { class: 'quiet' }, 'You need a pullup bar. Without one, you can remove those two exercises in Settings.'),
+    h('p', { class: 'quiet' }, 'This app is not medical advice. Ask a doctor first if you have an injury, a heart problem or another condition. Stop if something hurts or you feel dizzy.'),
+    button('Start', async () => {
+      await ok(db.rpc('start_account', { p_timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+        p_exercises: rows.map((r, i) => ({ ...startLevel(r.name, Number(r.input.value)), position: i + 1 })) }));
+      if (!await sync() || !store?.settings) throw new Error('No connection. Try again when you have signal.');
+      show('today');
+      say('You train on Monday, Wednesday and Friday. You can change the days in Settings.');
+    }, { class: 'main' }), button('Sign out', signOut, { class: 'link' }));
+  window.scrollTo(0, 0);
+}
+
+// Typing the password again, so nobody else with the phone can do it
+function deleteAccount(place) {
+  const password = h('input', { type: 'password', autocomplete: 'current-password', required: true });
+  place.replaceChildren(h('form', { class: 'advice', onsubmit: act(async () => {
+    if (!navigator.onLine) throw new Error('Deleting needs internet.');
+    const { email } = (await db.auth.getSession()).data.session.user;
+    auth(await db.auth.signInWithPassword({ email, password: password.value }));
+    while (running) await running.catch(() => {});
+    await ok(db.rpc('delete_account'));
+    await forget();
+    say('Your account and everything in it is deleted.');
+  }) }, h('h2', {}, 'Delete your account?'), h('p', {}, 'Your login, workouts, notes and goals are deleted for good. Export your data first if you want to keep it.'),
+  h('label', {}, 'Your password', password),
+  h('div', { class: 'row' }, h('button', { type: 'button', onclick: () => place.replaceChildren() }, 'Keep it'), h('button', { class: 'danger' }, 'Delete for good'))));
+  place.scrollIntoView({ block: 'center' });
 }
 
 function todayScreen() {
@@ -317,14 +426,14 @@ const inTotal = (w) => {
 };
 const planRow = (sets, field) => h('div', { class: 'item plan' }, thumb(sets[0].exercise_name), h('h2', {}, sets[0].exercise_name), h('span', { class: 'words' }, inWords(sets.map((s) => s[field]), sets[0].unit)));
 
-// A slider from 0 to 10 with its number and word above it
-function slider({ value, words, label, ends, kind, onchange }) {
+// A slider from 0 to 10, or another top, with its number and word above it
+function slider({ value, top = 10, words, label, ends, kind, onchange }) {
   const big = h('b'), word = h('span');
-  const input = h('input', { type: 'range', min: 0, max: 10, step: 1, value, 'aria-label': label, class: kind });
+  const input = h('input', { type: 'range', min: 0, max: top, step: 1, value, 'aria-label': label, class: kind });
   const paint = () => {
     big.textContent = input.value;
     word.textContent = words(Number(input.value));
-    input.setAttribute('aria-valuetext', `${input.value} out of 10, ${word.textContent}`);
+    input.setAttribute('aria-valuetext', `${input.value} out of ${top}, ${word.textContent}`);
   };
   input.addEventListener('input', () => { paint(); onchange?.(Number(input.value)); });
   paint();
@@ -504,13 +613,14 @@ function todoScreen(w, editing = false) {
 
   // The skill set gets its own small heading inside the exercise
   const rungOf = (sets) => placeOf(sets[0].exercise_name)?.i ?? 0;
+  const mainOf = (own) => [...own].sort((a, b) => rungOf(a) - rungOf(b)).at(own.length > 1 ? -2 : 0); // the last one is the skill, before the normal one come the kept skills
   const tip = (sets) => { const text = howTo(sets[0].exercise_name, sets.map((s) => s.planned)); return text && h('p', { class: 'quiet how' }, text); };
   const rows = groups(w).map((g) => ({ g, own: parts(g) })).map(({ g, own }) => h('div', { class: 'item' },
-    h('div', { class: 'plan' }, thumb(g[0].exercise_name), h('div', {}, h('h2', {}, [...own].sort((a, b) => rungOf(a) - rungOf(b))[0][0].exercise_name), newToday(w, g[0].exercise_id))),
+    h('div', { class: 'plan' }, thumb(g[0].exercise_name), h('div', {}, h('h2', {}, mainOf(own)[0].exercise_name), newToday(w, g[0].exercise_id))),
     own.length === 1 && tip(g),
     h('div', { class: g.length > 2 ? 'todo tall' : 'todo' }, g.flatMap((s, i) => {
       const part = own.length > 1 && own.find((p) => p[0] === s);
-      const head = part ? [h('div', { class: 'part' }, h('h3', {}, s.exercise_name, rungOf(part) === Math.max(...own.map(rungOf)) && h('small', {}, part.length > 1 ? 'Skill sets' : 'Skill set')), tip(part))] : [];
+      const head = part ? [h('div', { class: 'part' }, h('h3', {}, s.exercise_name, rungOf(part) === Math.max(...own.map(rungOf)) && h('small', {}, part.length > 1 ? 'Skill sets' : 'Skill set'), rungOf(part) < rungOf(mainOf(own)) && h('small', {}, 'Skill you keep')), tip(part))] : [];
       if (editing) return [...head, h('div', { class: 'change' }, step(s, -1, 'Fewer'), h('b', {}, reps(s)), step(s, 1, 'More'))];
       const box = h('button', { type: 'button', class: 'tick', 'aria-label': `${s.exercise_name} set ${s.set_no}, ${reps(s)} ${unit(s)}`,
         onclick: () => tap(s, g[i - 1], g[i + 1]) }, h('span', { class: 'check' }),
@@ -655,13 +765,15 @@ function boxesView(goal, done, items, about) {
 
 const front = (x) => skillOf(x) ?? x; // the hardest thing in it
 
+const small = (name) => name.toLowerCase().replace(/\b([lv])-sits/, (x) => x[0].toUpperCase() + x.slice(1));
 // The road to the big skill, with the version being built in bold
 function skillPath(e) {
-  const path = pathOf(e.name);
+  const { steps: path, later } = pathOf(e.name);
   if (!path.length) return null;
   const skill = skillOf(e);
   const step = placeOf(e.name).step;
-  return h('p', { class: 'quiet path' }, h('b', {}, 'Skill path: '), ...path.flatMap((name, n) => [n ? ', then ' : '', name === skill?.name ? h('strong', {}, name) : n ? name.toLowerCase().replace(/\b([lv])-sits/, (x) => x[0].toUpperCase() + x.slice(1)) : name]), '. ',
+  return h('p', { class: 'quiet path' }, h('b', {}, 'Skill path: '), ...path.flatMap((name, n) => [n ? ', then ' : '', name === skill?.name ? h('strong', {}, name) : n ? small(name) : name]), '. ',
+    later.length ? `After that ${later.map(small).join(', then ')}. You keep one set of each. ` : '',
     skill ? '' : `The first one starts as one small extra set when you reach ${Math.max(e.targets.length, mostSets(store.settings.workout_days.length))} sets of ${enough(step)}.`);
 }
 
@@ -734,6 +846,7 @@ function settingsScreen() {
   const rows = exercises.map((e) => ({ id: e.id, name: e.name, targets: [...e.targets] }));
   const removed = [];
   const box = h('div');
+  const leaving = h('div');
   const advice = h('div');
   const dayHint = h('p', { class: 'quiet warn' });
   for (const event of ['input', 'click']) box.addEventListener(event, () => advice.replaceChildren());
@@ -786,13 +899,19 @@ function settingsScreen() {
     h('h2', {}, 'Full numbers'), h('p', { class: 'quiet' }, 'Reps for each set on a normal day. The app raises these for you. Skill sets are added by the app, next to these.'), box,
     button('Add exercise', async () => { rows.push({ name: '', targets: [5, 5] }); draw(); }),
     advice, button('Save', () => save(false), { class: 'main' }),
-    h('div', { class: 'row' }, button('Export my data', exportData), button('Sign out', signOut))];
+    h('div', { class: 'row' }, button('Export my data', exportData), button('Sign out', signOut)),
+    leaving, h('div', { class: 'row' }, h('button', { type: 'button', class: 'link danger', onclick: () => deleteAccount(leaving) }, 'Delete my account')), privacyLink()];
 }
 
 async function signOut() {
   if (store.workouts.some((w) => w.pending) && !(await sync())) throw new Error('A workout is only saved on this phone. Go online first, then sign out.');
+  await forget();
+}
+
+async function forget() {
   await db.auth.signOut({ scope: 'local' });
   localStorage.removeItem(STORE);
+  for (const key of Object.keys(localStorage).filter((k) => k.startsWith(`ticks-${store?.user}`))) localStorage.removeItem(key);
   store = null;
   older = [];
   oldest = false;
@@ -839,27 +958,29 @@ function enter(id) {
   if (store?.user === id) nameTicks();
   if (store?.user !== id) older = [];
   if (store?.user !== id) store = { user: id, settings: null, exercises: [], workouts: [], events: [], goal: null };
-  tabs.hidden = corners.hidden = false;
-  if (store.settings) { closeOldDays(); show('today'); }
+  if (store.settings) { closeOldDays(); show('today'); } else view.replaceChildren(h('p', {}, 'Loading…'));
   refresh().then(() => {
-    if (!store) return;
+    if (!store || signedInAs !== id) return;
+    if (tabs.hidden || !store.settings) show('today');
     if (store.settings) dailyBoard();
-    else show('today');
   });
 }
 
 // Open straight from the copy on the phone, with or without internet
-if (store?.settings && localStorage.getItem(TOKEN)) enter(store.user);
+if (store?.settings && !recovering && localStorage.getItem(TOKEN)) enter(store.user);
 
 db.auth.onAuthStateChange((event, session) => {
   // Supabase asks for no calls inside this callback, so wait a moment
   setTimeout(() => {
-    if (session) {
+    if (session && recovering) {
+      if (!view.querySelector('form')) newPasswordScreen(session.user.id);
+    } else if (session) {
       if (session.user.id !== signedInAs) enter(session.user.id);
       else if (event === 'TOKEN_REFRESHED') refresh();
     } else if (event === 'SIGNED_OUT' || !signedInAs) {
       signedInAs = null; // unsaved workouts stay on the phone until the same person signs in again
       loginScreen();
+      if (link.has('error')) say('That link does not work any more. Ask for a new one.');
     }
   });
 });

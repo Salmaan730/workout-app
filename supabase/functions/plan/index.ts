@@ -9,7 +9,7 @@ Rules:
   reps first: rep is the normal choice while reps are below the top of reps_range;
   set when sets_a_week_now is under 12 and the last workout felt 7 or less, because about 10 hard sets a week builds muscle well. Pick set for one exercise at most;
   step when it is allowed and the last workout felt 7 or less. It brings in a harder version as one small extra set next to the normal ones, or turns one normal set into a skill set;
-  skill when there is a skill_set and it is allowed: the skill grows a little at a time while the normal sets keep the strength;
+  skill when there is a skill_set and it is allowed: the skill grows a little at a time while the normal sets keep the strength. Sets listed under kept are big skills already earned and stay as they are;
   hold when how_hard_last_time is 8 or more, energy is 5 or less, or the note shows a bad night or stress.
 - Set skip to true only when the note says something hurts, is sore or is injured and that exercise would load it. Tiredness is not pain. Otherwise skip is false.
 - rest_seconds: the rest between two sets of that exercise, a multiple of 15, never below rest_min or above rest_max. Start from rest_usual and only move away from it for a reason in the data:
@@ -101,19 +101,25 @@ async function askGroq(context: unknown, system = SYSTEM, schema: unknown = SCHE
 export default {
   // Only a signed in user gets past this line. ctx.supabase obeys Row Level Security.
   fetch: withSupabase({ auth: 'user' }, async (req, ctx) => {
+    // Everyone shares one free AI plan, so each person gets a fair number of questions a day. After that the number rules plan.
+    const ask = async (...question: Parameters<typeof askGroq>) => {
+      const { data, error } = await ctx.supabase.rpc('use_ai')
+      if (error || !data) throw new Error('The AI has helped you enough for today')
+      return askGroq(...question)
+    }
     try {
       const { kind, energy, note, adjusted, problems } = await req.json()
       if (kind === 'goal') {
-        await makeGoal(ctx.supabase, (context: unknown) => askGroq(context, GOAL_SYSTEM, GOAL_SCHEMA))
+        await makeGoal(ctx.supabase, (context: unknown) => ask(context, GOAL_SYSTEM, GOAL_SCHEMA))
         return Response.json({ ok: true })
       }
       if (kind === 'advice') {
         const list = (Array.isArray(problems) ? problems : []).slice(0, 12).map((p) => String(p).slice(0, 200))
         if (!list.length) throw new Error('Nothing to advise on')
-        return Response.json(await askGroq({ problems: list }, ADVICE_SYSTEM, ADVICE_SCHEMA))
+        return Response.json(await ask({ problems: list }, ADVICE_SYSTEM, ADVICE_SCHEMA))
       }
-      if (kind === 'trial') return Response.json(await makePlan(ctx.supabase, { energy, note }, (context: unknown) => askGroq(context), true))
-      return Response.json({ id: await makePlan(ctx.supabase, { energy, note, adjusted }, (context: unknown) => askGroq(context)) })
+      if (kind === 'trial') return Response.json(await makePlan(ctx.supabase, { energy, note }, (context: unknown) => ask(context), true))
+      return Response.json({ id: await makePlan(ctx.supabase, { energy, note, adjusted }, (context: unknown) => ask(context)) })
     } catch (e) {
       return Response.json({ error: e instanceof Error ? e.message : 'Something went wrong' }, { status: 400 })
     }

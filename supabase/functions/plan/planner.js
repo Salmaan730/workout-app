@@ -1,7 +1,7 @@
 // buildPlan makes today's plan from data already in memory, so the page can use it offline.
 // makePlan is the Edge Function's version: load, build with the AI, save.
 import { BANDS, addDays, bandFor, checkAnswer, daysApart, isoDay, limitRest, painSkips, restFor, setsFor, todayIn } from './rules.js';
-import { moveWords, placeOf, readiness, setCount, skillFirst, skillOf, unitOf, usualMove } from './ladder.js';
+import { keptOf, moveWords, placeOf, readiness, setCount, skillFirst, skillOf, unitOf, usualMove } from './ladder.js';
 
 async function ok(query) {
   const { data, error } = await query;
@@ -14,7 +14,8 @@ function rowsFor(e, band) {
   const rows = (x, amounts) => amounts.map((planned) => ({ name: x.name, planned }));
   const skill = band >= 3 ? skillOf(e) : null;
   const normal = rows(e, setsFor(e.targets, band)), extra = skill ? rows(skill, skill.targets) : [];
-  return skill && skillFirst(skill) ? [...extra, ...normal] : [...normal, ...extra];
+  const kept = band >= 3 ? keptOf(e).flatMap((k) => rows(k, k.targets)) : [];
+  return skill && skillFirst(skill) ? [...extra, ...normal, ...kept] : [...normal, ...kept, ...extra];
 }
 
 const sum = (list) => list.reduce((a, b) => a + b, 0);
@@ -129,7 +130,7 @@ export async function buildPlan({ settings, exercises, workouts, goal = null }, 
     const total = sum(doing.flatMap((e) => sets.get(e.id).map((s) => s.planned)));
     const lastReps = last ? sum(last.workout_sets.map((s) => s.actual ?? 0)) : 0;
     // A sentence with a number that is not in the plan or the last workout would be wrong, so it is not shown
-    const known = new Set([energy, away, total, lastReps, ...doing.flatMap((e) => [...sets.get(e.id).map((s) => s.planned), sets.get(e.id).length, now(e).targets.length, ...e.targets, ...(e.skill?.targets ?? []), ...lastSets(e).flatMap((s) => [s.planned, s.actual])])]);
+    const known = new Set([energy, away, total, lastReps, ...doing.flatMap((e) => [...sets.get(e.id).map((s) => s.planned), sets.get(e.id).length, now(e).targets.length, ...e.targets, ...(e.skill?.targets ?? []), ...keptOf(e).flatMap((k) => k.targets), ...lastSets(e).flatMap((s) => [s.planned, s.actual])])]);
     if (source === 'fallback' || (reason.match(/\d+/g) ?? []).some((n) => !known.has(Number(n)))) {
       reason = back ? `Welcome back. After ${away} days, today is a lighter start.`
         : !last ? 'This is your first workout here.'

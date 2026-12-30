@@ -199,24 +199,47 @@ end $function$;
 revoke all on function public.delete_workout(p_date date) from public, anon;
 grant execute on function public.delete_workout(p_date date) to authenticated;
 
-CREATE OR REPLACE FUNCTION public.ensure_setup()
- RETURNS void
- LANGUAGE plpgsql
- SET search_path TO ''
-AS $function$
+-- Called once by a new person, with the starting level they picked
+create function public.start_account(p_timezone text, p_exercises jsonb) returns void
+ language plpgsql set search_path to '' as $$
 begin
-  insert into public.settings (user_id) values (auth.uid()) on conflict do nothing;
+  if not exists (select 1 from pg_catalog.pg_timezone_names where name = p_timezone) then p_timezone := 'Africa/Johannesburg'; end if;
+  if jsonb_typeof(p_exercises) is distinct from 'array' or jsonb_array_length(p_exercises) not between 1 and 10 then raise exception 'Pick your starting level first'; end if;
+  insert into public.settings (user_id, timezone) values (auth.uid(), p_timezone) on conflict do nothing;
   if found then
-    insert into public.exercises (name, targets, start_targets, position) values
-      ('Pullups', '{1,1}', '{1,1}', 1),
-      ('Pushups', '{6,6}', '{6,6}', 2),
-      ('Squats', '{12,12}', '{12,12}', 3),
-      ('Hanging leg raises', '{6,6}', '{6,6}', 4),
-      ('Glute bridges', '{10,10}', '{10,10}', 5);
+    insert into public.exercises (name, targets, start_targets, position)
+    select x.name, x.targets, x.targets, x.position
+      from jsonb_to_recordset(p_exercises) as x(name text, targets int[], position int);
   end if;
-end $function$;
-revoke all on function public.ensure_setup() from public, anon;
-grant execute on function public.ensure_setup() to authenticated;
+end $$;
+revoke all on function public.start_account(text, jsonb) from public, anon;
+grant execute on function public.start_account(text, jsonb) to authenticated;
+
+-- Removes the login, and every row of that person goes with it
+create function public.delete_account() returns void
+ language sql security definer set search_path to '' as $$
+  delete from auth.users where id = auth.uid();
+$$;
+revoke all on function public.delete_account() from public, anon;
+grant execute on function public.delete_account() to authenticated;
+
+-- How often the AI was asked today. Nobody can read or change it, only use_ai() counts.
+create table public.ai_use (
+  user_id uuid primary key references auth.users(id) on delete cascade,
+  day date not null default current_date,
+  asked integer not null default 1
+);
+alter table public.ai_use enable row level security;
+revoke all on public.ai_use from anon, authenticated;
+
+create function public.use_ai() returns boolean
+ language sql security definer set search_path to '' as $$
+  insert into public.ai_use as a (user_id) select auth.uid() where auth.uid() is not null
+  on conflict (user_id) do update set asked = case when a.day = current_date then a.asked + 1 else 1 end, day = current_date
+  returning asked <= 15;
+$$;
+revoke all on function public.use_ai() from public, anon;
+grant execute on function public.use_ai() to authenticated;
 
 CREATE OR REPLACE FUNCTION public.save_plan(p_energy integer, p_note text, p_reason text, p_source text, p_adjusted text, p_skipped text[], p_bonus uuid, p_sets jsonb)
  RETURNS uuid
