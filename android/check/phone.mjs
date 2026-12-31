@@ -49,13 +49,19 @@ await until('the page opens', () => page('document.readyState === "complete"'), 
 await sleep(8); shot('open');
 console.log('Start:', await page('JSON.stringify({ permission: Notification.permission, fullScreen: matchMedia("(display-mode: standalone)").matches, text: document.body.innerText.slice(0, 80) })'));
 
+const words = () => screen().map((n) => n.match(/ text="([^"]+)"/)?.[1]).filter(Boolean).join(' | ').slice(0, 300);
+function why() {
+  console.log('On screen:', words(), front());
+  console.log(sh(`pm get-app-links ${APP}`), sh(`dumpsys package ${APP} | grep -E "POST_NOTIF|versionCode"`));
+  console.log(adb('logcat', '-d').split('\n').filter((l) => /TWA|TrustedWeb|cr_|chromium|NotificationPermission|GrantPermissions/i.test(l)).slice(-40).map((l) => l.slice(0, 240)).join('\n'));
+}
 // Say no until the phone stops asking
 for (let i = 0; i < 2; i++) {
   await page('void Notification.requestPermission()');
   await sleep(4);
   const no = screen().find((n) => /text="Don.t allow"/i.test(n));
   console.log('Question', i + 1, no ? 'shown' : 'not shown'); shot('question');
-  if (!no) throw new Error('The phone did not ask');
+  if (!no) { console.log('Permission:', await page('Notification.permission')); why(); throw new Error('The phone did not ask'); }
   tap(no); await sleep(3);
 }
 console.log('After saying no twice:', await page('Notification.permission'));
