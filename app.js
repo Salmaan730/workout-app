@@ -392,23 +392,33 @@ const PUSH_KEY = 'BP7-Zi8V_rPxh2GgqpZt4Yj3eezEnxA0aDGKvC6v7ScXtqd4O9ZsJ4Redv7SU7
 const canPush = () => 'PushManager' in window && 'Notification' in window && !!navigator.serviceWorker;
 const pushNow = async () => (canPush() ? (await navigator.serviceWorker.getRegistration())?.pushManager.getSubscription() : null);
 
-async function startReminders() {
-  if (await Notification.requestPermission() !== 'granted') throw new Error('Notifications are blocked. Allow them for this app in your phone settings, then try again.');
+// Some phones never answer, so nothing here waits for ever
+const within = (seconds, promise, words) => Promise.race([promise, new Promise((_, no) => setTimeout(no, seconds * 1000, new Error(words)))]);
+const BLOCKED = 'Notifications are blocked. In your phone settings, open Apps, then this app or your browser, then Notifications, and allow them. Then try again.';
+
+// `live` turns false when the person switched off again while this was waiting
+async function startReminders(live = () => true) {
   if (!navigator.onLine) throw new Error('Turning on reminders needs internet.');
-  const worker = await navigator.serviceWorker.ready;
+  const answer = await Notification.requestPermission(); // the person may take their time here
+  if (!live()) return;
+  if (answer === 'denied') throw new Error(BLOCKED);
+  if (answer !== 'granted') throw new Error('Reminders stay off until you tap Allow. Switch on to be asked again.');
+  const worker = await within(10, navigator.serviceWorker.ready, 'The app is not ready yet. Close it, open it again and try once more.');
   const key = Uint8Array.from(atob(PUSH_KEY.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
-  const sub = await worker.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+  const sub = await within(20, worker.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key }), 'Your phone did not connect to its notification service. Open the app in Chrome and try there.');
+  if (!live()) return;
   const { endpoint, keys } = sub.toJSON();
   try {
     await ok(db.from('push_devices').delete().eq('endpoint', endpoint));
-    await ok(db.from('push_devices').insert({ endpoint, p256dh: keys.p256dh, auth: keys.auth }));
+    const { error } = await db.from('push_devices').insert({ endpoint, p256dh: keys.p256dh, auth: keys.auth });
+    if (error && error.code !== '23505') throw new Error(error.message); // 23505: this phone is already in the list
   } catch (e) { await sub.unsubscribe(); throw e; }
 }
 
 async function stopReminders() {
-  const sub = await pushNow();
+  const sub = await within(10, pushNow(), 'Your phone did not answer. Try again.');
   if (!sub) return;
-  await sub.unsubscribe(); // from here on nothing can reach this phone
+  await within(10, sub.unsubscribe(), 'Your phone did not answer. Try again.'); // from here on nothing can reach this phone
   await db.from('push_devices').delete().eq('endpoint', sub.endpoint);
 }
 
@@ -421,7 +431,21 @@ const isOn = async () => {
 };
 function reminders() {
   const place = h('div', { class: 'reminders' });
-  let on = false;
+  let state = 'off', tries = 0, slow = false, problem = ''; // off, wait or on
+  // The switch never locks. Tapping it while it waits switches it off again.
+  const flip = async () => {
+    const mine = ++tries, live = () => mine === tries, before = state;
+    const set = (next, words, why = '') => { state = next; slow = false; problem = why; draw(); say(words); };
+    const failed = (back) => (e) => { console.error(e); if (live()) set(back, back === 'on' ? e.message : 'Reminders are still off.', e.message); };
+    if (before !== 'off') {
+      set('off', 'Reminders are off for this phone.');
+      return stopReminders().catch(failed(before === 'on' ? 'on' : 'off'));
+    }
+    set('wait', '');
+    setTimeout(() => { if (live() && state === 'wait') { slow = true; draw(); } }, 6000);
+    await startReminders(live).then(() => { if (live()) set('on', 'Reminders are on for this phone.'); }).catch(failed('off'));
+    if (!live() && state === 'off') await stopReminders().catch((e) => console.error(e)); // it finished after it was switched off
+  };
   const save = async (values, words) => {
     if (!navigator.onLine) throw new Error('Changing reminders needs internet.');
     const next = { remind_at: '16:00', ...store.settings, ...values }; // an older copy on the phone has no time yet
@@ -429,14 +453,14 @@ function reminders() {
     await ok(db.from('settings').update(values).eq('user_id', store.user));
     Object.assign(store.settings, values);
     keep();
-    say(on ? words : `${words} Turn on reminders to get them.`);
+    say(state === 'on' ? words : `${words} Turn on reminders to get them.`);
   };
   // Draws again after every change, so a change that failed jumps back
   const change = (fn) => act(async (e) => { try { await fn(e); } finally { draw(); } });
   const toggle = (text, checked, fn, more = {}) => {
     const input = h('input', { type: 'checkbox', role: 'switch', checked, ...more });
     input.addEventListener('change', change(() => fn(input.checked)));
-    return h('label', { class: 'toggle' }, h('span', {}, text), input);
+    return h('label', { class: 'toggle' }, h('span', {}, text), h('b', {}, checked ? 'On' : 'Off'), input);
   };
   const timeField = (text, value, fn) => {
     const input = h('input', { type: 'time', required: true, value });
@@ -452,8 +476,11 @@ function reminders() {
     const next = nextReminder(s, today, timeIn(s.timezone), finished);
     const day = next && (next.date === today ? 'today' : next.date === addDays(today, 1) ? 'tomorrow' : niceDate(next.date));
     const apple = /iphone|ipad/i.test(navigator.userAgent);
-    const status = !canPush() ? (apple ? 'On an iPhone, first tap Share, then Add to Home Screen. Open the app from there and come back here.' : 'This browser cannot show reminders. Open the app on your phone.')
-      : !on ? 'Off. You get no reminders on this phone.' : next ? `Next one: ${day} at ${next.time}.` : 'No workout days are chosen, so nothing comes.';
+    const status = !canPush() ? (apple ? 'On an iPhone, first tap Share, then Add to Home Screen. Open the app from there and come back here.' : 'This browser cannot show reminders. Open the app in Chrome on your phone.')
+      : state === 'wait' ? (slow ? 'Still waiting for your phone. If you see no question, look for a bell or a lock beside the address and allow notifications there. Tap the switch to stop.' : 'Turning on. Tap Allow if your phone asks.')
+        : state === 'off' ? (Notification.permission === 'denied' ? BLOCKED : problem || 'You get no reminders on this phone.')
+          : next ? `Next one: ${day} at ${next.time}.` : 'No workout days are chosen, so nothing comes.';
+    const main = h('input', { type: 'checkbox', role: 'switch', checked: state === 'on', class: state, disabled: !canPush(), onchange: flip });
     const pause = h('select', {}, [['', 'Not paused'], ...(paused ? [['now', `Paused until ${niceDate(s.remind_from)}`]] : []), ['1', 'Skip today'], ['7', 'Pause for a week'], ['14', 'Pause for two weeks']]
       .map(([value, text]) => h('option', { value }, text)));
     pause.value = paused ? 'now' : '';
@@ -463,21 +490,17 @@ function reminders() {
       await save({ remind_from: from }, from ? `Paused until ${niceDate(from)}.` : 'Not paused any more.');
     }));
     place.replaceChildren(
-      toggle('Reminders on this phone', on, async (want) => {
-        await (want ? startReminders() : stopReminders());
-        on = want;
-        say(want ? 'Reminders are on for this phone.' : 'Reminders are off for this phone.');
-      }, { disabled: !canPush() }),
+      h('label', { class: 'toggle' }, h('span', {}, 'Reminders on this phone'), h('b', {}, { on: 'On', off: 'Off', wait: 'Wait' }[state]), main),
       h('p', { class: 'quiet' }, status),
       timeField('Time', at, (v) => save({ remind_at: v }, `Your reminder comes at ${v}.`)),
       toggle('Remind me again if I have not trained', !!again, (want) => save({ remind_again: want ? secondTime(at) : null }, want ? `A second one comes at ${secondTime(at)}.` : 'Only one reminder a day.')),
       again ? timeField('Second time', again, (v) => save({ remind_again: v }, `The second one comes at ${v}.`)) : '',
       toggle('A message on rest days too', !!s.remind_rest, (want) => save({ remind_rest: want }, want ? 'You also get a message on rest days.' : 'Nothing comes on rest days.')),
       h('label', {}, 'Take a break from reminders', pause),
-      on ? button('Send a test now', async () => { await startReminders(); say('Sent. It should arrive within a minute.'); }) : '');
+      state === 'on' ? button('Send a test now', async () => { await startReminders(); say('Sent. It should arrive within a minute.'); }) : '');
   }
   draw();
-  isOn().then((yes) => { on = yes; draw(); }).catch((e) => console.error('Reminders:', e.message));
+  isOn().then((yes) => { if (yes && !tries) { state = 'on'; draw(); } }).catch((e) => console.error('Reminders:', e.message));
   return place;
 }
 

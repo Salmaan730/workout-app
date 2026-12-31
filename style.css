@@ -1347,6 +1347,7 @@ input.level::-moz-range-track { background: var(--grey-300); }
   border-radius: 15px;
   background: var(--grey-300);
   cursor: pointer;
+  transition: background-color var(--transition);
 }
 
 .toggle input::before {
@@ -1359,7 +1360,11 @@ input.level::-moz-range-track { background: var(--grey-300); }
   transition: transform var(--transition);
 }
 
-.toggle input:checked { background: var(--black); }
+.toggle input:checked { background: var(--blue); }
+.toggle input.wait::before { transform: translateX(11px); }
+.toggle span { flex: 1; }
+.toggle b { font-weight: 600; color: var(--grey-700); }
+.toggle:has(input:checked) b { color: var(--blue); }
 .toggle input:checked::before { transform: translateX(22px); }
 .toggle input:disabled { opacity: 0.45; }
 
