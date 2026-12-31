@@ -13,12 +13,13 @@ const shot = (name) => writeFileSync(`screens/${++shots}-${name}.png`, execFileS
 async function until(what, fn, seconds = 60) {
   for (let i = 0; i < seconds; i++) { try { const v = await fn(); if (v) return v; } catch { /* not ready */ } await sleep(1); }
   shot('failed'); console.log(sh('dumpsys activity activities | grep -iE "resumed|Hist " | head -20'));
+  try { console.log('On screen:', words()); } catch (e) { console.log('Screen cannot be read:', String(e.stderr || e.message).slice(0, 300)); }
   console.log('Permission:', await page('Notification.permission').catch((e) => e.message));
   console.log('Crashes:\n' + adb('logcat', '-d', '-b', 'crash').slice(-5000));
   console.log('Log:\n' + adb('logcat', '-d').split('\n').filter((l) => /salmaan730|TWALauncher|TrustedWeb|ActivityTaskManager: (START|Force)/i.test(l)).slice(-50).join('\n'));
   throw new Error(`Never happened: ${what}`);
 }
-function screen() { sh('uiautomator dump /sdcard/ui.xml'); return sh('cat /sdcard/ui.xml').match(/<node [^>]*>/g) ?? []; }
+function screen() { sh('rm -f /sdcard/ui.xml'); sh('uiautomator dump /sdcard/ui.xml'); return sh('cat /sdcard/ui.xml').match(/<node [^>]*>/g) ?? []; }
 const tap = (node) => { const [a, b, c, d] = node.match(/bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/).slice(1).map(Number); sh(`input tap ${(a + c) >> 1} ${(b + d) >> 1}`); };
 const front = () => sh('dumpsys activity activities | grep -E "topResumedActivity|ResumedActivity" | head -1').trim();
 
@@ -77,16 +78,16 @@ if (await page('Notification.permission') !== 'denied') throw new Error('The pag
 
 const href = readFileSync('app.js', 'utf8').match(/intent:\/\/[^']+/)[0];
 await page(`{ const a = document.createElement('a'); a.href = ${JSON.stringify(href)}; document.body.append(a); a.click(); }`);
-await until('the phone settings open', () => /com\.android\.settings/.test(front()), 20);
-const nodes = await until('the settings of Workout show', () => { const n = screen(); return n.some((x) => /text="Workout"/.test(x)) && n; }, 20);
+await until('the phone settings open', () => /com\.android\.settings.*AppNotificationSettings/.test(front()), 30);
+const nodes = await until('the settings of Workout show', () => { const n = screen(); return n.some((x) => /text="[^"]*Workout/.test(x)) && n; }, 25);
 shot('settings');
 console.log('Button opened the settings page of Workout');
-const off = nodes.find((n) => /checkable="true"/.test(n) && /checked="false"/.test(n)) ?? nodes.find((n) => /text="All Workout notifications"/.test(n));
+const off = nodes.find((n) => /checkable="true"/.test(n) && /checked="false"/.test(n)) ?? nodes.find((n) => /text="(All|Allow)[^"]*notifications"/.test(n));
 if (!off) throw new Error('No switch on that page');
 tap(off); await sleep(2); shot('switched-on');
 sh('input keyevent BACK');
 await until('the page may send notifications', async () => (await page('Notification.permission')) === 'granted', 40);
-await sleep(3); shot('back');
+await sleep(5); await until('the page is open again', () => page('document.readyState === "complete" && Notification.permission === "granted"')); shot('back');
 console.log('Back in the app, notifications are allowed:', front());
 
 const key = readFileSync('app.js', 'utf8').match(/PUSH_KEY = '([^']+)'/)[1];
