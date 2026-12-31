@@ -38,6 +38,7 @@ async function page(code) {
 }
 
 adb('root'); await sleep(3); adb('wait-for-device');
+sh('settings put global hide_error_dialogs 1'); // a slow pretend phone complains about other apps
 console.log('Chrome', sh('dumpsys package com.android.chrome | grep versionName | head -1').trim());
 // The app with the real key proves by itself that it belongs to the site. A test copy has a throwaway key, so there the proof is skipped.
 const real = existsSync('apk/workout.apk');
@@ -65,8 +66,8 @@ function why() {
 // Say no until the phone stops asking
 for (let i = 0; i < 2; i++) {
   await page('void Notification.requestPermission()');
-  await sleep(4);
-  const no = screen().find((n) => /text="Don.t allow"/i.test(n));
+  let no;
+  for (let t = 0; t < 12 && !no; t++) { await sleep(2); try { no = screen().find((n) => /text="Don\S{1,8}t allow"/i.test(n)); } catch { /* still moving */ } }
   console.log('Question', i + 1, no ? 'shown' : 'not shown'); shot('question');
   if (!no) { console.log('Permission:', await page('Notification.permission')); why(); throw new Error('The phone did not ask'); }
   tap(no); await sleep(3);
@@ -77,9 +78,8 @@ if (await page('Notification.permission') !== 'denied') throw new Error('The pag
 const href = readFileSync('app.js', 'utf8').match(/intent:\/\/[^']+/)[0];
 await page(`{ const a = document.createElement('a'); a.href = ${JSON.stringify(href)}; document.body.append(a); a.click(); }`);
 await until('the phone settings open', () => /com\.android\.settings/.test(front()), 20);
-await sleep(3); shot('settings');
-const nodes = screen();
-if (!nodes.some((n) => /text="Workout"/.test(n))) throw new Error('These are not the settings of this app');
+const nodes = await until('the settings of Workout show', () => { const n = screen(); return n.some((x) => /text="Workout"/.test(x)) && n; }, 20);
+shot('settings');
 console.log('Button opened the settings page of Workout');
 const off = nodes.find((n) => /checkable="true"/.test(n) && /checked="false"/.test(n)) ?? nodes.find((n) => /text="All Workout notifications"/.test(n));
 if (!off) throw new Error('No switch on that page');
