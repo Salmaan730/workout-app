@@ -13,6 +13,8 @@ const shot = (name) => writeFileSync(`screens/${++shots}-${name}.png`, execFileS
 async function until(what, fn, seconds = 60) {
   for (let i = 0; i < seconds; i++) { try { const v = await fn(); if (v) return v; } catch { /* not ready */ } await sleep(1); }
   shot('failed'); console.log(sh('dumpsys activity activities | grep -iE "resumed|Hist " | head -20'));
+  console.log('Crashes:\n' + adb('logcat', '-d', '-b', 'crash').slice(-5000));
+  console.log('Log:\n' + adb('logcat', '-d').split('\n').filter((l) => /salmaan730|TWALauncher|TrustedWeb|ActivityTaskManager: (START|Force)/i.test(l)).slice(-50).join('\n'));
   throw new Error(`Never happened: ${what}`);
 }
 function screen() { sh('uiautomator dump /sdcard/ui.xml'); return sh('cat /sdcard/ui.xml').match(/<node [^>]*>/g) ?? []; }
