@@ -25,6 +25,13 @@
             </intent-filter>
         </activity>
 
+        <!-- The launcher above needs both: one manages the saved site data, one brings the app forward from a reminder -->
+        <activity android:name="com.google.androidbrowserhelper.trusted.ManageDataLauncherActivity"
+            android:excludeFromRecents="true" android:exported="false">
+            <meta-data android:name="android.support.customtabs.trusted.MANAGE_SPACE_URL" android:value="https://salmaan730.github.io/workout-app/?app" />
+        </activity>
+        <activity android:name="com.google.androidbrowserhelper.trusted.FocusActivity" />
+
         <!-- The web app opens this with a link. See NotificationSettings.java -->
         <activity android:name=".NotificationSettings" android:excludeFromRecents="true" android:exported="true">
             <intent-filter>
