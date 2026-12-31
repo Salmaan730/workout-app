@@ -13,6 +13,7 @@ const shot = (name) => writeFileSync(`screens/${++shots}-${name}.png`, execFileS
 async function until(what, fn, seconds = 60) {
   for (let i = 0; i < seconds; i++) { try { const v = await fn(); if (v) return v; } catch { /* not ready */ } await sleep(1); }
   shot('failed'); console.log(sh('dumpsys activity activities | grep -iE "resumed|Hist " | head -20'));
+  console.log('Permission:', await page('Notification.permission').catch((e) => e.message));
   console.log('Crashes:\n' + adb('logcat', '-d', '-b', 'crash').slice(-5000));
   console.log('Log:\n' + adb('logcat', '-d').split('\n').filter((l) => /salmaan730|TWALauncher|TrustedWeb|ActivityTaskManager: (START|Force)/i.test(l)).slice(-50).join('\n'));
   throw new Error(`Never happened: ${what}`);
@@ -42,6 +43,7 @@ console.log('Chrome', sh('dumpsys package com.android.chrome | grep versionName 
 sh(`echo '_ --disable-fre --no-first-run --no-default-browser-check --disable-digital-asset-link-verification-for-url="https://salmaan730.github.io"' > /data/local/tmp/chrome-command-line`);
 sh('chmod 644 /data/local/tmp/chrome-command-line'); sh('am set-debug-app --persistent com.android.chrome');
 adb('install', 'apk/debug.apk');
+sh(`pm set-app-links --package ${APP} 1 salmaan730.github.io`); // the real key gets this from the proof file
 sh(`monkey -p ${APP} -c android.intent.category.LAUNCHER 1`);
 await until('the page opens', () => page('document.readyState === "complete"'), 120);
 await sleep(8); shot('open');
@@ -53,10 +55,11 @@ for (let i = 0; i < 2; i++) {
   await sleep(4);
   const no = screen().find((n) => /text="Don.t allow"/i.test(n));
   console.log('Question', i + 1, no ? 'shown' : 'not shown'); shot('question');
-  if (!no) break;
+  if (!no) throw new Error('The phone did not ask');
   tap(no); await sleep(3);
 }
-console.log('After saying no:', await page('Notification.permission'));
+console.log('After saying no twice:', await page('Notification.permission'));
+if (await page('Notification.permission') !== 'denied') throw new Error('The page should know that notifications are blocked');
 
 const href = readFileSync('app.js', 'utf8').match(/intent:\/\/[^']+/)[0];
 await page(`{ const a = document.createElement('a'); a.href = ${JSON.stringify(href)}; document.body.append(a); a.click(); }`);

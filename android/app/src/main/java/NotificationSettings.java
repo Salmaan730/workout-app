@@ -3,6 +3,7 @@ package io.github.salmaan730.workout;
 import android.app.Activity;
 import android.app.NotificationManager;
 import android.content.Intent;
+import android.net.Uri;
 import android.os.Bundle;
 import android.provider.Settings;
 
@@ -38,7 +39,8 @@ public class NotificationSettings extends Activity {
         }
         // Back from the settings. The browser only looks at the switch again when the app starts, so start it again.
         if (getSystemService(NotificationManager.class).areNotificationsEnabled()) {
-            startActivity(new Intent(this, LauncherActivity.class)
+            // The address makes the launcher open the page again even if it thinks the app is still running
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://salmaan730.github.io/workout-app/?app"), this, LauncherActivity.class)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK));
         }
         finish();

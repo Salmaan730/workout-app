@@ -23,6 +23,13 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- Without this the browser does not let the app ask for and show notifications. Only this app's part of the site -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="salmaan730.github.io" android:pathPrefix="/workout-app/" />
+            </intent-filter>
         </activity>
 
         <!-- The launcher above needs both: one manages the saved site data, one brings the app forward from a reminder -->
