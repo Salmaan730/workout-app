@@ -408,7 +408,8 @@ async function startReminders(live = () => true) {
   if (!navigator.onLine) throw new Error('Turning on reminders needs internet.');
   const answer = await permission(live); // the person may take their time here
   if (!live()) return;
-  if (answer === 'denied') throw new Error(BLOCKED);
+  if (inApp) { if (answer === 'granted') localStorage.removeItem(REFUSED); else localStorage.setItem(REFUSED, '1'); }
+  if (blocked()) throw new Error(BLOCKED);
   if (answer !== 'granted') throw new Error('Reminders stay off until you tap Allow. Switch on to be asked again.');
   const worker = await within(10, navigator.serviceWorker.ready, 'The app is not ready yet. Close it, open it again and try once more.');
   const key = Uint8Array.from(atob(PUSH_KEY.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
@@ -444,7 +445,15 @@ const WANTED = 'reminders-wanted'; // the person said yes, but the phone still b
 const inApp = new URLSearchParams(location.search).has('app');
 const ASKED = inApp ? 'reminders-asked-app' : 'reminders-asked'; // the app shares its storage with the browser
 const openSettings = () => h('a', { class: 'go', href: 'intent://notifications#Intent;scheme=workout-app;package=io.github.salmaan730.workout;end',
-  onclick: () => localStorage.setItem(WANTED, '1') }, 'Open phone settings'); // see android/
+  onclick: () => {
+    localStorage.setItem(WANTED, '1');
+    localStorage.setItem(WENT, '1');
+    setTimeout(() => { if (bell.state === 'wait') { bell.tries += 1; setBell('off'); } }, 500); // start afresh after coming back
+  } }, 'Open phone settings'); // see android/
+// In the app the browser never says "denied", so the page can ask again after the settings. See android/
+const REFUSED = 'reminders-refused', WENT = 'reminders-went-to-settings';
+const blocked = () => Notification.permission === 'denied' || (inApp && Notification.permission !== 'granted' && !!localStorage.getItem(REFUSED));
+const canTurnOn = () => localStorage.getItem(WANTED) && (Notification.permission === 'granted' || (inApp && localStorage.getItem(WENT)));
 function setBell(state, problem = '') {
   Object.assign(bell, { state, problem, slow: false });
   bell.paint();
@@ -453,6 +462,7 @@ function setBell(state, problem = '') {
 async function turnOn() {
   const mine = ++bell.tries, live = () => mine === bell.tries;
   localStorage.setItem(WANTED, '1');
+  localStorage.removeItem(WENT);
   setBell('wait');
   setTimeout(() => { if (live() && bell.state === 'wait') { bell.slow = true; bell.paint(); paintAsk(); } }, 6000);
   try {
@@ -462,7 +472,7 @@ async function turnOn() {
     console.error(e);
     if (!live()) return;
     setBell('off', e.message);
-    if (Notification.permission === 'denied') openAsk(); // shows where to allow it
+    if (blocked()) openAsk(); // shows where to allow it
   }
   if (!live() && bell.state === 'off') await stopReminders().catch((e) => console.error(e)); // it finished after it was switched off
 }
@@ -510,7 +520,7 @@ function paintAsk() {
   const no = () => button('Not now', async () => { localStorage.removeItem(WANTED); closeAsk(); });
   const go = (text) => h('button', { type: 'button', class: 'main', onclick: turnOn }, text);
   ask.replaceChildren(...(bell.state === 'on' ? [title('Reminders are on'), h('p', {}, `You get one at ${at} on your workout days. You can change it in Settings.`), close('Done', main)]
-    : Notification.permission === 'denied' ? [title('Allow notifications'), h('p', {}, inApp ? 'Tap the button, switch notifications on, then come back.' : 'Your phone blocks them for this app. Only you can change that:'), wayThere(),
+    : bell.state === 'off' && blocked() ? [title('Allow notifications'), h('p', {}, inApp ? 'Tap the button, switch notifications on, then come back.' : 'Your phone blocks them for this app. Only you can change that:'), wayThere(),
       ...(inApp ? [] : [h('p', { class: 'quiet' }, 'Then come back here. The app sees it and switches your reminders on.'), go('I allowed it')]), no()]
       : bell.state === 'wait' ? [title(bell.slow ? 'Still waiting' : 'Tap Allow'), h('p', {}, bell.slow ? 'If your phone does not ask, you can allow it yourself:' : 'Your phone asks if this app may send notifications.'), bell.slow ? wayThere() : '', no()]
         : bell.problem ? [title('That did not work'), h('p', {}, bell.problem), go('Try again'), no()]
@@ -520,14 +530,14 @@ function paintAsk() {
 async function askOnce() {
   if (!canPush() || tabs.hidden || !store?.settings || document.querySelector('.bubble')) return;
   if (await isOn()) { if (!bell.tries) setBell('on'); return; }
-  if (Notification.permission === 'granted' && localStorage.getItem(WANTED)) return turnOn(); // allowed in the phone's settings meanwhile
+  if (canTurnOn()) return turnOn(); // allowed in the phone's settings meanwhile
   if (localStorage.getItem(ASKED) || tab !== 'today' || bell.state !== 'off') return;
   localStorage.setItem(ASKED, '1');
   openAsk();
 }
 // Back from the phone's settings
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && store?.settings && canPush() && bell.state === 'off' && localStorage.getItem(WANTED) && Notification.permission === 'granted') turnOn();
+  if (!document.hidden && store?.settings && canPush() && bell.state === 'off' && canTurnOn()) turnOn();
 });
 
 function reminders() {
@@ -564,7 +574,7 @@ function reminders() {
     const apple = /iphone|ipad/i.test(navigator.userAgent);
     const status = !canPush() ? (apple ? 'On an iPhone, first tap Share, then Add to Home Screen. Open the app from there and come back here.' : 'This browser cannot show reminders. Open the app in Chrome on your phone.')
       : bell.state === 'wait' ? (bell.slow ? 'Still waiting for your phone.' : 'Turning on. Tap Allow if your phone asks.')
-        : bell.state === 'off' ? (Notification.permission === 'denied' ? 'Your phone blocks notifications for this app.' : bell.problem || 'You get no reminders on this phone.')
+        : bell.state === 'off' ? (blocked() ? 'Your phone blocks notifications for this app.' : bell.problem || 'You get no reminders on this phone.')
           : next ? `Next one: ${day} at ${next.time}.` : 'No workout days are chosen, so nothing comes.';
     const main = h('input', { type: 'checkbox', role: 'switch', checked: bell.state === 'on', class: bell.state, disabled: !canPush(), onchange: () => (bell.state === 'off' ? turnOn() : turnOff()) });
     const pause = h('select', {}, [['', 'Not paused'], ...(paused ? [['now', `Paused until ${niceDate(s.remind_from)}`]] : []), ['1', 'Skip today'], ['7', 'Pause for a week'], ['14', 'Pause for two weeks']]
@@ -578,7 +588,7 @@ function reminders() {
     place.replaceChildren(
       h('label', { class: 'toggle' }, h('span', {}, 'Reminders on this phone'), h('b', {}, { on: 'On', off: 'Off', wait: 'Wait' }[bell.state]), main),
       h('p', { class: 'quiet' }, status),
-      canPush() && (bell.slow || (bell.state === 'off' && Notification.permission === 'denied')) ? (inApp ? openSettings() : button('Show me where to allow it', async () => openAsk())) : '',
+      canPush() && (bell.slow || (bell.state === 'off' && blocked())) ? (inApp ? openSettings() : button('Show me where to allow it', async () => openAsk())) : '',
       timeField('Time', at, (v) => save({ remind_at: v }, `Your reminder comes at ${v}.`)),
       toggle('Remind me again if I have not trained', !!again, (want) => save({ remind_again: want ? secondTime(at) : null }, want ? `A second one comes at ${secondTime(at)}.` : 'Only one reminder a day.')),
       again ? timeField('Second time', again, (v) => save({ remind_again: v }, `The second one comes at ${v}.`)) : '',

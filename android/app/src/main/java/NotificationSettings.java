@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.app.NotificationManager;
 import android.content.Intent;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
 
@@ -37,8 +38,10 @@ public class NotificationSettings extends Activity {
                     .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName()));
             return;
         }
-        // Back from the settings. The browser only looks at the switch again when the app starts, so start it again.
-        if (getSystemService(NotificationManager.class).areNotificationsEnabled()) {
+        // Back from the settings. From Android 13 on the page asks again by itself, see ReminderService.
+        // Older phones only tell it when the app starts, so there start it again.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU
+                && getSystemService(NotificationManager.class).areNotificationsEnabled()) {
             // The address makes the launcher open the page again even if it thinks the app is still running
             startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://salmaan730.github.io/workout-app/?app"), this, LauncherActivity.class)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK));

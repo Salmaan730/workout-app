@@ -50,7 +50,7 @@
         </activity>
 
         <!-- Lets the reminders come from this app instead of from the browser. It checks who calls it. -->
-        <service android:name="com.google.androidbrowserhelper.trusted.DelegationService"
+        <service android:name=".ReminderService"
             android:exported="true" tools:ignore="ExportedService">
             <meta-data android:name="android.support.customtabs.trusted.SMALL_ICON" android:resource="@drawable/ic_notification" />
             <intent-filter>
@@ -58,6 +58,7 @@
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </service>
+        <activity android:name=".AskActivity" android:excludeFromRecents="true" android:exported="false" />
         <activity android:name="com.google.androidbrowserhelper.trusted.NotificationPermissionRequestActivity" />
     </application>
 </manifest>

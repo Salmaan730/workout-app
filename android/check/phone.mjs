@@ -33,7 +33,7 @@ function screen() {
 const front = () => sh('dumpsys activity activities | grep -E "topResumedActivity|ResumedActivity" | head -1').trim();
 
 // Runs code in the page the app shows
-async function page(code) {
+async function page(code, tapped = true) {
   adb('forward', 'tcp:9222', 'localabstract:chrome_devtools_remote');
   const list = await (await fetch('http://127.0.0.1:9222/json')).json();
   const target = list.find((t) => t.type === 'page' && t.url.includes('/workout-app/?app'));
@@ -41,7 +41,7 @@ async function page(code) {
   const ws = new WebSocket(target.webSocketDebuggerUrl);
   await new Promise((yes, no) => { ws.onopen = yes; ws.onerror = no; });
   const answer = new Promise((yes) => { ws.onmessage = (m) => yes(JSON.parse(m.data)); });
-  ws.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression: code, awaitPromise: true, returnByValue: true, userGesture: true } }));
+  ws.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression: code, awaitPromise: true, returnByValue: true, userGesture: tapped } }));
   const { result } = await Promise.race([answer, sleep(40).then(() => ({ result: { result: { value: 'no answer' } } }))]);
   ws.close();
   return result.exceptionDetails ? `error: ${result.exceptionDetails.exception?.description}` : result.result.value;
@@ -73,17 +73,16 @@ function why() {
   console.log(sh(`pm get-app-links ${APP}`), sh(`dumpsys package ${APP} | grep -E "POST_NOTIF|versionCode"`));
   console.log(adb('logcat', '-d').split('\n').filter((l) => /TWA|TrustedWeb|cr_|chromium|NotificationPermission|GrantPermissions/i.test(l)).slice(-40).map((l) => l.slice(0, 240)).join('\n'));
 }
-// Say no until the page knows it is blocked. That takes one or two times
-for (let i = 0; i < 2 && await page('Notification.permission') !== 'denied'; i++) {
-  await page('void Notification.requestPermission()');
-  let no;
-  for (let t = 0; t < 12 && !no; t++) { await sleep(2); try { no = screen().find((n) => /text="Don\S{1,8}t allow"/i.test(n)); } catch { /* still moving */ } }
-  console.log('Question', i + 1, no ? 'shown' : 'not shown'); shot('question');
-  if (!no) { console.log('Permission:', await page('Notification.permission')); why(); throw new Error('The phone did not ask'); }
-  tap(no); await sleep(3);
-}
-console.log('After saying no:', await page('Notification.permission'));
-if (await page('Notification.permission') !== 'denied') throw new Error('The page should know that notifications are blocked');
+// Say no
+await page('void Notification.requestPermission()');
+let no;
+for (let t = 0; t < 12 && !no; t++) { await sleep(2); try { no = screen().find((n) => /text="Don\S{1,8}t allow"/i.test(n)); } catch { /* still moving */ } }
+console.log('Question', no ? 'shown' : 'not shown'); shot('question');
+if (!no) { why(); throw new Error('The phone did not ask'); }
+tap(no); await sleep(3);
+const after = await page('Notification.permission');
+console.log('After saying no:', after);
+if (after !== 'default') throw new Error('The page must be able to ask again');
 
 const href = readFileSync('app.js', 'utf8').match(/intent:\/\/[^']+/)[0];
 await page(`{ const a = document.createElement('a'); a.href = ${JSON.stringify(href)}; document.body.append(a); a.click(); }`);
@@ -103,7 +102,8 @@ await until('notifications are switched on', async () => {
 shot('switched-on');
 console.log('Switched on in the settings');
 sh('input keyevent BACK');
-await until('the page may send notifications', async () => (await page('Notification.permission')) === 'granted', 40);
+// The page asks again when it comes back, without a tap. The phone must answer yes by itself
+await until('the page may send notifications', async () => (await page('Notification.requestPermission()', false)) === 'granted', 8);
 await sleep(5); await until('the page is open again', () => page('document.readyState === "complete" && Notification.permission === "granted"')); shot('back');
 console.log('Back in the app, notifications are allowed:', front());
 
