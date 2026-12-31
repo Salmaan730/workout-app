@@ -1321,3 +1321,5 @@ a { color: inherit; text-underline-offset: 3px; }
 
 input.level::-webkit-slider-runnable-track { background: var(--grey-300); }
 input.level::-moz-range-track { background: var(--grey-300); }
+
+.reminders { margin-bottom: 28px; }

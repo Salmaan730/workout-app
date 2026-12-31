@@ -183,6 +183,13 @@ test('kept skills are in the plan, have to be done, and hurt with the rest', asy
   assert.ok(painSkips('sore shoulder', [ex('Tuck planches', [5], 't')]).has('t'));
 });
 
+test('the AI reads the last six finished workouts, however often someone trains', async () => {
+  const e = ex('Pushups', [6, 6]);
+  const read = async (every, more = []) => { let c; await buildPlan({ settings, exercises: [e], workouts: [...more, ...Array.from({ length: 20 }, (_, i) => did(e, every * (i + 1)))] }, { energy: 6 }, async (x) => { c = x; throw new Error('down'); }); return c.last_6_workouts.map((w) => w.date); };
+  assert.deepEqual(await read(1), [6, 5, 4, 3, 2, 1].map((n) => addDays(TODAY, -n)));
+  assert.equal((await read(3, [did(e, 1, { status: 'planned' })])).at(-1), addDays(TODAY, -3));
+});
+
 test('bridges rest briefly, and a sore spot also stops the skill', () => {
   assert.equal(restFor(ex('Glute bridges', [10, 10])).kind, 'light');
   assert.equal(restFor(ex('Feet-raised pushups', [6, 6])).kind, 'medium'); // "raised" is not a leg raise

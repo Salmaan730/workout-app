@@ -1,6 +1,6 @@
 // buildPlan makes today's plan from data already in memory, so the page can use it offline.
 // makePlan is the Edge Function's version: load, build with the AI, save.
-import { BANDS, addDays, bandFor, checkAnswer, daysApart, isoDay, limitRest, painSkips, restFor, setsFor, todayIn } from './rules.js';
+import { BANDS, bandFor, checkAnswer, daysApart, isoDay, limitRest, painSkips, restFor, setsFor, todayIn } from './rules.js';
 import { keptOf, moveWords, placeOf, readiness, setCount, skillFirst, skillOf, unitOf, usualMove } from './ladder.js';
 
 async function ok(query) {
@@ -37,7 +37,7 @@ export async function buildPlan({ settings, exercises, workouts, goal = null }, 
   if (!exercises.length) throw new Error('Add an exercise in Settings first');
 
   const past = workouts.filter((w) => w.workout_date < today).sort((a, b) => (a.workout_date < b.workout_date ? -1 : 1));
-  const recent = past.filter((w) => w.workout_date >= addDays(today, -14));
+  const recent = past.filter((w) => w.status === 'done').slice(-6); // what the AI reads: enough to judge by, and it keeps the question short
   const last = past.findLast((w) => w.status === 'done');
   const current = workouts.find((w) => w.workout_date === today);
   if (current && !['planned', 'rest'].includes(current.status)) throw new Error('You already started today\'s workout');
@@ -96,7 +96,7 @@ export async function buildPlan({ settings, exercises, workouts, goal = null }, 
         how_demanding: limits.get(e.id).kind, rest_usual: limits.get(e.id).usual, rest_min: limits.get(e.id).min, rest_max: limits.get(e.id).max,
       })),
       last_workout: last ? describe(last) : null,
-      last_14_days: recent.map(describe),
+      last_6_workouts: recent.map(describe),
     };
     if (askAI) {
       try {

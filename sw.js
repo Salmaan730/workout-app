@@ -1,6 +1,6 @@
 // Keeps a copy of the app on the phone so it opens without internet.
 // Online, the newest version always wins. Pictures are kept: change CACHE when you replace one. Your data never passes through here.
-const CACHE = 'workout-v13';
+const CACHE = 'workout-v14';
 const LIBRARY = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.121.0/dist/umd/supabase.js';
 const FILES = ['./', 'style.css', 'app.js', 'streak.js', 'manifest.webmanifest', 'privacy.html', 'icons/icon-180.png', 'icons/icon-192.png',
   'supabase/functions/plan/rules.js', 'supabase/functions/plan/ladder.js', 'supabase/functions/plan/planner.js', 'supabase/functions/plan/coach.js', LIBRARY,
@@ -32,3 +32,13 @@ async function answer(e, request) {
   const slow = new Promise((done) => setTimeout(done, 3000, saved));
   return Promise.race([fresh.then((r) => (r.ok ? r : saved), () => saved), slow]);
 }
+
+// A reminder from supabase/functions/remind
+self.addEventListener('push', (e) => {
+  const { title = 'Workout day', body = '' } = e.data?.json() ?? {};
+  e.waitUntil(self.registration.showNotification(title, { body, icon: 'icons/icon-192.png', tag: 'workout' }));
+});
+self.addEventListener('notificationclick', (e) => {
+  e.notification.close();
+  e.waitUntil(self.clients.matchAll({ type: 'window' }).then((open) => (open[0] ? open[0].focus() : self.clients.openWindow('./'))));
+});

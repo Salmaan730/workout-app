@@ -385,6 +385,57 @@ function startScreen() {
   window.scrollTo(0, 0);
 }
 
+// ---- Reminders ----
+// Each phone that wants them has a row in push_devices. The database sends them, so the app can stay closed.
+const PUSH_KEY = 'BP7-Zi8V_rPxh2GgqpZt4Yj3eezEnxA0aDGKvC6v7ScXtqd4O9ZsJ4Redv7SU7zCIAxOZymK5QGh8-l8W2yBIqk'; // the public half
+const canPush = () => 'PushManager' in window && 'Notification' in window && !!navigator.serviceWorker;
+const pushNow = async () => (canPush() ? (await navigator.serviceWorker.getRegistration())?.pushManager.getSubscription() : null);
+
+async function startReminders() {
+  if (await Notification.requestPermission() !== 'granted') throw new Error('Notifications are blocked. Allow them for this app in your phone settings, then try again.');
+  if (!navigator.onLine) throw new Error('Turning on reminders needs internet.');
+  const worker = await navigator.serviceWorker.ready;
+  const key = Uint8Array.from(atob(PUSH_KEY.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+  const sub = await worker.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+  const { endpoint, keys } = sub.toJSON();
+  try {
+    await ok(db.from('push_devices').delete().eq('endpoint', endpoint));
+    await ok(db.from('push_devices').insert({ endpoint, p256dh: keys.p256dh, auth: keys.auth }));
+  } catch (e) { await sub.unsubscribe(); throw e; }
+}
+
+async function stopReminders() {
+  const sub = await pushNow();
+  if (!sub) return;
+  await sub.unsubscribe(); // from here on nothing can reach this phone
+  await db.from('push_devices').delete().eq('endpoint', sub.endpoint);
+}
+
+function reminders() {
+  const place = h('div', { class: 'reminders' });
+  const draw = async () => {
+    if (!canPush()) {
+      const apple = /iphone|ipad/i.test(navigator.userAgent);
+      return place.replaceChildren(h('p', { class: 'quiet' }, apple ? 'On an iPhone, first tap Share, then Add to Home Screen. Open the app from there and come back here.' : 'This browser cannot show reminders. Open the app on your phone.'));
+    }
+    const sub = await pushNow();
+    const on = sub && Notification.permission === 'granted' && (!navigator.onLine || (await db.from('push_devices').select('endpoint').eq('endpoint', sub.endpoint)).data?.length !== 0);
+    if (!on) return place.replaceChildren(h('p', { class: 'quiet' }, 'Get a notification on your workout days. None on rest days, or when you already trained.'),
+      button('Turn on reminders', async () => { await startReminders(); await draw(); say('Reminders are on for this phone.'); }));
+    const time = h('input', { type: 'time', required: true, value: (store.settings.remind_at ?? '16:00').slice(0, 5), onchange: act(async () => {
+      if (!time.value) return;
+      if (!navigator.onLine) throw new Error('Changing the time needs internet.');
+      await ok(db.from('settings').update({ remind_at: time.value }).eq('user_id', store.user));
+      store.settings.remind_at = time.value;
+      keep();
+      say(`You get your reminder at ${time.value} on workout days.`);
+    }) });
+    place.replaceChildren(h('label', {}, 'Remind me on workout days at', time), button('Turn off reminders', async () => { await stopReminders(); await draw(); say('Reminders are off for this phone.'); }));
+  };
+  draw().catch((e) => console.error('Reminders:', e.message));
+  return place;
+}
+
 // Typing the password again, so nobody else with the phone can do it
 function deleteAccount(place) {
   const password = h('input', { type: 'password', autocomplete: 'current-password', required: true });
@@ -896,6 +947,7 @@ function settingsScreen() {
       type: 'button', 'aria-pressed': String(days.has(i + 1)),
       onclick: (e) => { days[days.has(i + 1) ? 'delete' : 'add'](i + 1); e.currentTarget.setAttribute('aria-pressed', String(days.has(i + 1))); hintDays(); advice.replaceChildren(); },
     }, name))), dayHint,
+    h('h2', {}, 'Reminders'), reminders(),
     h('h2', {}, 'Full numbers'), h('p', { class: 'quiet' }, 'Reps for each set on a normal day. The app raises these for you. Skill sets are added by the app, next to these.'), box,
     button('Add exercise', async () => { rows.push({ name: '', targets: [5, 5] }); draw(); }),
     advice, button('Save', () => save(false), { class: 'main' }),
@@ -909,6 +961,7 @@ async function signOut() {
 }
 
 async function forget() {
+  await stopReminders().catch((e) => console.error('Reminders:', e.message));
   await db.auth.signOut({ scope: 'local' });
   localStorage.removeItem(STORE);
   for (const key of Object.keys(localStorage).filter((k) => k.startsWith(`ticks-${store?.user}`))) localStorage.removeItem(key);

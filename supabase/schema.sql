@@ -5,6 +5,7 @@ create table public.settings (
   user_id uuid not null default auth.uid(),
   workout_days integer[] not null default '{1,3,5}'::integer[],
   timezone text not null default 'Africa/Johannesburg'::text,
+  remind_at time not null default '16:00',
   created_at timestamp with time zone not null default now(),
   constraint settings_pkey PRIMARY KEY (user_id),
   constraint settings_user_id_fkey FOREIGN KEY (user_id) REFERENCES auth.users(id) ON DELETE CASCADE,
@@ -340,3 +341,86 @@ begin
 end $function$;
 revoke all on function public.sync_workout(p jsonb) from public, anon;
 grant execute on function public.sync_workout(p jsonb) to authenticated;
+
+-- ---- Reminders ----
+create extension if not exists pg_net with schema extensions;
+create extension if not exists pg_cron with schema pg_catalog;
+
+-- One row for each phone that wants reminders. Only the real push services are allowed as address.
+create table public.push_devices (
+  endpoint text primary key,
+  user_id uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  p256dh text not null,
+  auth text not null,
+  hello boolean not null default true,
+  last_sent date,
+  created_at timestamptz not null default now(),
+  constraint push_devices_endpoint_check check (char_length(endpoint) <= 1000 and endpoint ~ '^https://(fcm\.googleapis\.com|([a-z0-9-]+\.)*push\.apple\.com|([a-z0-9-]+\.)*push\.services\.mozilla\.com|([a-z0-9-]+\.)*notify\.windows\.com)/'),
+  constraint push_devices_keys_check check (char_length(p256dh) <= 200 and char_length(auth) <= 100)
+);
+create index push_devices_user_id_idx on public.push_devices (user_id);
+alter table public.push_devices enable row level security;
+revoke all on public.push_devices from anon, authenticated;
+grant select, delete on public.push_devices to authenticated;
+grant insert (endpoint, p256dh, auth) on public.push_devices to authenticated;
+grant select, delete on public.push_devices to service_role;
+create policy "own rows only" on public.push_devices for all to authenticated
+  using ((select auth.uid()) = user_id) with check ((select auth.uid()) = user_id);
+
+-- Phones that should get something now: a hello when just turned on, or today's reminder.
+-- Only on a workout day, from the chosen time until two hours later, once, and not when today is already done, started or a rest day.
+create function public.due_reminders() returns setof public.push_devices
+ language sql stable security definer set search_path to '' as $$
+  select d.* from public.push_devices d
+    left join public.settings s on s.user_id = d.user_id
+    cross join lateral (select now() at time zone coalesce(s.timezone, 'UTC') as t) l
+   where d.hello or (extract(isodow from l.t)::int = any (s.workout_days)
+     and l.t >= l.t::date + s.remind_at and l.t < l.t::date + s.remind_at + interval '2 hours'
+     and d.last_sent is distinct from l.t::date
+     and not exists (select 1 from public.workouts w where w.user_id = d.user_id and w.workout_date = l.t::date and w.status in ('started', 'done', 'rest')))
+   limit 500;
+$$;
+
+create function public.take_reminders() returns table (endpoint text, p256dh text, auth text, hello boolean)
+ language sql security definer set search_path to '' as $$
+  with due as (select * from public.due_reminders()),
+  mark as (update public.push_devices d set hello = false,
+      last_sent = case when due.hello then d.last_sent else (now() at time zone (select s.timezone from public.settings s where s.user_id = d.user_id))::date end
+    from due where d.endpoint = due.endpoint returning d.endpoint)
+  select due.endpoint, due.p256dh, due.auth, due.hello from due join mark using (endpoint);
+$$;
+
+-- The password between the database and the sender, and the sender's own keys, both kept in the vault
+select vault.create_secret(encode(extensions.gen_random_bytes(32), 'hex'), 'remind_key');
+
+create function public.push_keys(p_key text, p_new jsonb) returns jsonb
+ language plpgsql security definer set search_path to '' as $$
+declare v jsonb;
+begin
+  if p_key is distinct from (select decrypted_secret from vault.decrypted_secrets where name = 'remind_key') then return null; end if;
+  select decrypted_secret::jsonb into v from vault.decrypted_secrets where name = 'push_keys';
+  if v is null then v := p_new; perform vault.create_secret(v::text, 'push_keys'); end if;
+  return v;
+end $$;
+
+-- On a new project: change this address, and put the publicKey from the first answer into app.js
+create function public.call_remind() returns void
+ language sql security definer set search_path to '' as $$
+  select net.http_post(url := 'https://wenikctmqauntkixrgys.supabase.co/functions/v1/remind',
+    headers := jsonb_build_object('Content-Type', 'application/json', 'x-remind-key', (select decrypted_secret from vault.decrypted_secrets where name = 'remind_key')),
+    timeout_milliseconds := 15000);
+$$;
+
+create function public.greet_device() returns trigger
+ language plpgsql security definer set search_path to '' as $$
+begin
+  if (select count(*) from public.push_devices where user_id = new.user_id) > 5 then raise exception 'Reminders are already on for five devices'; end if;
+  perform public.call_remind();
+  return null;
+end $$;
+create trigger greet_device after insert on public.push_devices for each row execute function public.greet_device();
+
+revoke all on function public.due_reminders(), public.take_reminders(), public.push_keys(text, jsonb), public.call_remind(), public.greet_device() from public, anon, authenticated;
+grant execute on function public.take_reminders(), public.push_keys(text, jsonb) to service_role;
+
+select cron.schedule('workout-reminders', '*/5 * * * *', $$select public.call_remind() where exists (select 1 from public.due_reminders())$$);
