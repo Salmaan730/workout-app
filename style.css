@@ -1381,3 +1381,22 @@ select {
   font-size: 16px;
   font-weight: 500;
 }
+
+.ask {
+  width: min(420px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  margin: auto;
+  padding: 24px;
+  border: 0;
+  border-radius: 24px;
+  background: var(--white);
+  color: var(--black);
+}
+
+.ask::backdrop { background: rgb(0 0 0 / 45%); }
+.ask h2 { margin: 0 0 8px; font-size: 24px; }
+.ask p { margin: 0 0 14px; line-height: 1.45; }
+.ask ol { margin: 0 0 14px; padding-left: 22px; line-height: 1.45; }
+.ask li { margin-bottom: 8px; }
+.ask button { width: 100%; margin: 8px 0 0; }
+.reminders > button { margin-bottom: 18px; }
