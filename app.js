@@ -440,7 +440,11 @@ const isOn = async () => {
 // One state for the switch in Settings and for the window that asks. off, wait or on.
 const bell = { state: 'off', tries: 0, slow: false, problem: '', paint: () => {} };
 const WANTED = 'reminders-wanted'; // the person said yes, but the phone still blocks it
-const ASKED = 'reminders-asked';
+// The Android app opens this page with ?app. Only there can a button open the phone's settings.
+const inApp = new URLSearchParams(location.search).has('app');
+const ASKED = inApp ? 'reminders-asked-app' : 'reminders-asked'; // the app shares its storage with the browser
+const openSettings = () => h('a', { class: 'go', href: 'intent://notifications#Intent;scheme=workout-app;package=io.github.salmaan730.workout;end',
+  onclick: () => localStorage.setItem(WANTED, '1') }, 'Open phone settings'); // see android/
 function setBell(state, problem = '') {
   Object.assign(bell, { state, problem, slow: false });
   bell.paint();
@@ -489,8 +493,9 @@ function openAsk() {
     ask.showModal();
   } else paintAsk();
 }
-// A web page may not open the phone's settings by itself, so it says exactly where to tap
+// In a browser the page may not open the phone's settings by itself, so there it says where to tap
 function wayThere() {
+  if (inApp) return openSettings();
   const apple = /iphone|ipad/i.test(navigator.userAgent), installed = matchMedia('(display-mode: standalone)').matches;
   const steps = apple ? ['Open Settings on your phone.', 'Tap Notifications, then Workout.', 'Switch on Allow Notifications.']
     : installed ? ['Go to your home screen and hold your finger on the Workout icon.', 'Tap App info, or the small i.', 'Tap Notifications and switch them on.']
@@ -505,8 +510,8 @@ function paintAsk() {
   const no = () => button('Not now', async () => { localStorage.removeItem(WANTED); closeAsk(); });
   const go = (text) => h('button', { type: 'button', class: 'main', onclick: turnOn }, text);
   ask.replaceChildren(...(bell.state === 'on' ? [title('Reminders are on'), h('p', {}, `You get one at ${at} on your workout days. You can change it in Settings.`), close('Done', main)]
-    : Notification.permission === 'denied' ? [title('Allow notifications'), h('p', {}, 'Your phone blocks them for this app. Only you can change that:'), wayThere(),
-      h('p', { class: 'quiet' }, 'Then come back here. The app sees it and switches your reminders on.'), go('I allowed it'), no()]
+    : Notification.permission === 'denied' ? [title('Allow notifications'), h('p', {}, inApp ? 'Tap the button, switch notifications on, then come back.' : 'Your phone blocks them for this app. Only you can change that:'), wayThere(),
+      ...(inApp ? [] : [h('p', { class: 'quiet' }, 'Then come back here. The app sees it and switches your reminders on.'), go('I allowed it')]), no()]
       : bell.state === 'wait' ? [title(bell.slow ? 'Still waiting' : 'Tap Allow'), h('p', {}, bell.slow ? 'If your phone does not ask, you can allow it yourself:' : 'Your phone asks if this app may send notifications.'), bell.slow ? wayThere() : '', no()]
         : bell.problem ? [title('That did not work'), h('p', {}, bell.problem), go('Try again'), no()]
           : [title('Want a reminder?'), h('p', {}, `One notification at ${at} on your workout days. None if you already trained. You can change the time or switch it off in Settings.`), go('Allow reminders'), no()]));
@@ -573,7 +578,7 @@ function reminders() {
     place.replaceChildren(
       h('label', { class: 'toggle' }, h('span', {}, 'Reminders on this phone'), h('b', {}, { on: 'On', off: 'Off', wait: 'Wait' }[bell.state]), main),
       h('p', { class: 'quiet' }, status),
-      canPush() && (bell.slow || (bell.state === 'off' && Notification.permission === 'denied')) ? button('Show me where to allow it', async () => openAsk()) : '',
+      canPush() && (bell.slow || (bell.state === 'off' && Notification.permission === 'denied')) ? (inApp ? openSettings() : button('Show me where to allow it', async () => openAsk())) : '',
       timeField('Time', at, (v) => save({ remind_at: v }, `Your reminder comes at ${v}.`)),
       toggle('Remind me again if I have not trained', !!again, (want) => save({ remind_again: want ? secondTime(at) : null }, want ? `A second one comes at ${secondTime(at)}.` : 'Only one reminder a day.')),
       again ? timeField('Second time', again, (v) => save({ remind_again: v }, `The second one comes at ${v}.`)) : '',

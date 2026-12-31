@@ -1399,4 +1399,8 @@ select {
 .ask ol { margin: 0 0 14px; padding-left: 22px; line-height: 1.45; }
 .ask li { margin-bottom: 8px; }
 .ask button { width: 100%; margin: 8px 0 0; }
+.go { /* the link that opens the phone's settings looks like a main button */
+  display: flex; align-items: center; justify-content: center; min-height: 58px; margin: 12px 0;
+  border-radius: 14px; background: var(--black); color: var(--white); font-weight: 700; text-decoration: none;
+}
 .reminders > button { margin-bottom: 18px; }

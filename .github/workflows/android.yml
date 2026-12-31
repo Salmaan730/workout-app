@@ -1,0 +1,70 @@
+name: Android app
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['android/**', '.github/workflows/android.yml']
+permissions: { contents: read }
+
+jobs:
+  # Signs with the private key, so only GitHub's and Gradle's own steps run here
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - uses: actions/setup-java@v6
+        with: { distribution: temurin, java-version: '21' }
+      - uses: gradle/actions/setup-gradle@v6
+        with: { gradle-version: '9.9.4' }
+      # The secret holds the password on line 1 and the key file as text on line 2
+      - name: Build
+        env: { ANDROID_KEY: '${{ secrets.ANDROID_KEY }}' }
+        run: |
+          if [ -n "$ANDROID_KEY" ]; then
+            export KEY_FILE="$RUNNER_TEMP/key.p12"
+            KEY_PASSWORD="$(printf '%s' "$ANDROID_KEY" | tr -d '\r' | sed -n 1p)"
+            echo "::add-mask::$KEY_PASSWORD"
+            export KEY_PASSWORD
+            printf '%s' "$ANDROID_KEY" | tr -d '\r' | sed -n 2p | base64 -d > "$KEY_FILE"
+          fi
+          unset ANDROID_KEY
+          cd android && gradle --no-daemon assembleRelease assembleDebug
+          rm -f "$KEY_FILE"
+          cd app/build/outputs/apk
+          cp debug/app-debug.apk "$RUNNER_TEMP/debug.apk"
+          if [ -f release/app-release.apk ]; then
+            cp release/app-release.apk "$RUNNER_TEMP/workout.apk"
+            "$(ls -d "$ANDROID_HOME"/build-tools/* | tail -1)/apksigner" verify --print-certs "$RUNNER_TEMP/workout.apk"
+          fi
+      - uses: actions/upload-artifact@v7
+        with: { path: '${{ runner.temp }}/debug.apk', archive: false }
+      - uses: actions/upload-artifact@v7
+        with: { path: '${{ runner.temp }}/workout.apk', archive: false, if-no-files-found: ignore }
+
+  # Installs the app on a pretend phone and presses the button. No secrets here.
+  test:
+    needs: build
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: { api: [34, 36] }
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@v8
+        with: { name: debug.apk, path: apk }
+      - run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          script: node android/check/phone.mjs
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with: { name: 'screens-${{ matrix.api }}', path: screens }

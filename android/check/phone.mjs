@@ -1,0 +1,79 @@
+// Runs on GitHub against a pretend phone: says no to notifications, presses the settings button,
+// switches them on there, goes back, and checks that the page is allowed to send reminders.
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+
+const APP = 'io.github.salmaan730.workout';
+const adb = (...a) => execFileSync('adb', a, { encoding: 'utf8', maxBuffer: 1e8 });
+const sh = (c) => adb('shell', c);
+const sleep = (s) => new Promise((r) => setTimeout(r, s * 1000));
+mkdirSync('screens', { recursive: true });
+let shots = 0;
+const shot = (name) => writeFileSync(`screens/${++shots}-${name}.png`, execFileSync('adb', ['exec-out', 'screencap', '-p'], { maxBuffer: 1e8 }));
+async function until(what, fn, seconds = 60) {
+  for (let i = 0; i < seconds; i++) { try { const v = await fn(); if (v) return v; } catch { /* not ready */ } await sleep(1); }
+  shot('failed'); console.log(sh('dumpsys activity activities | grep -iE "resumed|Hist " | head -20'));
+  throw new Error(`Never happened: ${what}`);
+}
+function screen() { sh('uiautomator dump /sdcard/ui.xml'); return sh('cat /sdcard/ui.xml').match(/<node [^>]*>/g) ?? []; }
+const tap = (node) => { const [a, b, c, d] = node.match(/bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/).slice(1).map(Number); sh(`input tap ${(a + c) >> 1} ${(b + d) >> 1}`); };
+const front = () => sh('dumpsys activity activities | grep -E "topResumedActivity|ResumedActivity" | head -1').trim();
+
+// Runs code in the page the app shows
+async function page(code) {
+  adb('forward', 'tcp:9222', 'localabstract:chrome_devtools_remote');
+  const list = await (await fetch('http://127.0.0.1:9222/json')).json();
+  const target = list.find((t) => t.type === 'page' && t.url.includes('/workout-app/?app'));
+  if (!target) throw new Error('page not open');
+  const ws = new WebSocket(target.webSocketDebuggerUrl);
+  await new Promise((yes, no) => { ws.onopen = yes; ws.onerror = no; });
+  const answer = new Promise((yes) => { ws.onmessage = (m) => yes(JSON.parse(m.data)); });
+  ws.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression: code, awaitPromise: true, returnByValue: true, userGesture: true } }));
+  const { result } = await Promise.race([answer, sleep(40).then(() => ({ result: { result: { value: 'no answer' } } }))]);
+  ws.close();
+  return result.exceptionDetails ? `error: ${result.exceptionDetails.exception?.description}` : result.result.value;
+}
+
+adb('root'); await sleep(3); adb('wait-for-device');
+console.log('Chrome', sh('dumpsys package com.android.chrome | grep versionName | head -1').trim());
+// The test file has a throwaway key, so tell the browser to trust it here
+sh(`echo '_ --disable-fre --no-first-run --no-default-browser-check --disable-digital-asset-link-verification-for-url="https://salmaan730.github.io"' > /data/local/tmp/chrome-command-line`);
+sh('chmod 644 /data/local/tmp/chrome-command-line'); sh('am set-debug-app --persistent com.android.chrome');
+adb('install', 'apk/debug.apk');
+sh(`monkey -p ${APP} -c android.intent.category.LAUNCHER 1`);
+await until('the page opens', () => page('document.readyState === "complete"'), 120);
+await sleep(8); shot('open');
+console.log('Start:', await page('JSON.stringify({ permission: Notification.permission, fullScreen: matchMedia("(display-mode: standalone)").matches, text: document.body.innerText.slice(0, 80) })'));
+
+// Say no until the phone stops asking
+for (let i = 0; i < 2; i++) {
+  await page('void Notification.requestPermission()');
+  await sleep(4);
+  const no = screen().find((n) => /text="Don.t allow"/i.test(n));
+  console.log('Question', i + 1, no ? 'shown' : 'not shown'); shot('question');
+  if (!no) break;
+  tap(no); await sleep(3);
+}
+console.log('After saying no:', await page('Notification.permission'));
+
+const href = readFileSync('app.js', 'utf8').match(/intent:\/\/[^']+/)[0];
+await page(`{ const a = document.createElement('a'); a.href = ${JSON.stringify(href)}; document.body.append(a); a.click(); }`);
+await until('the phone settings open', () => /com\.android\.settings/.test(front()), 20);
+await sleep(3); shot('settings');
+const nodes = screen();
+if (!nodes.some((n) => /text="Workout"/.test(n))) throw new Error('These are not the settings of this app');
+console.log('Button opened the settings page of Workout');
+const off = nodes.find((n) => /checkable="true"/.test(n) && /checked="false"/.test(n)) ?? nodes.find((n) => /text="All Workout notifications"/.test(n));
+if (!off) throw new Error('No switch on that page');
+tap(off); await sleep(2); shot('switched-on');
+sh('input keyevent BACK');
+await until('the page may send notifications', async () => (await page('Notification.permission')) === 'granted', 40);
+await sleep(3); shot('back');
+console.log('Back in the app, notifications are allowed:', front());
+
+const key = readFileSync('app.js', 'utf8').match(/PUSH_KEY = '([^']+)'/)[1];
+console.log('Connecting to the notification service:', await page(`navigator.serviceWorker.ready.then((w) => w.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: ${JSON.stringify(key)} })).then((s) => 'works, ' + new URL(s.endpoint).host, (e) => 'failed, ' + e.message)`));
+console.log('A notification:', await page(`navigator.serviceWorker.ready.then((w) => w.showNotification('Workout day', { body: 'Test' })).then(() => 'shown', (e) => 'failed, ' + e.message)`));
+await sleep(3);
+console.log(sh('dumpsys notification --noredact | grep -E "NotificationRecord.*workout" | head -3') || 'No notification from this app found');
+sh('cmd statusbar expand-notifications'); await sleep(2); shot('notification');

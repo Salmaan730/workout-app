@@ -2,3 +2,8 @@
 .env
 .env.*
 node_modules/
+android/.gradle/
+android/**/build/
+*.p12
+*.jks
+*.keystore
