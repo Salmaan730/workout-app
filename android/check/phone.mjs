@@ -47,7 +47,15 @@ async function page(code, tapped = true) {
   return result.exceptionDetails ? `error: ${result.exceptionDetails.exception?.description}` : result.result.value;
 }
 
-adb('root'); await sleep(3); adb('wait-for-device');
+// A phone that has just started may drop the connection, so ask until it is ready
+for (let t = 1; ; t++) {
+  try {
+    execFileSync('adb', ['root'], { timeout: 15000 }); await sleep(3);
+    if (execFileSync('adb', ['shell', 'id -u; getprop sys.boot_completed'], { encoding: 'utf8', timeout: 15000 }).trim().split(/\s+/).join() === '0,1') break;
+  } catch { /* not ready */ }
+  if (t === 20) throw new Error('The pretend phone never got ready');
+  await sleep(3);
+}
 sh('settings put global hide_error_dialogs 1'); // a slow pretend phone complains about other apps
 console.log('Chrome', sh('dumpsys package com.android.chrome | grep versionName | head -1').trim());
 // The app with the real key proves by itself that it belongs to the site. A test copy has a throwaway key, so there the proof is skipped.
