@@ -1,7 +1,7 @@
 // Runs on GitHub against a pretend phone: says no to notifications, presses the settings button,
 // switches them on there, goes back, and checks that the page is allowed to send reminders.
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 
 const APP = 'io.github.salmaan730.workout';
 const adb = (...a) => execFileSync('adb', a, { encoding: 'utf8', maxBuffer: 1e8 });
@@ -39,11 +39,18 @@ async function page(code) {
 
 adb('root'); await sleep(3); adb('wait-for-device');
 console.log('Chrome', sh('dumpsys package com.android.chrome | grep versionName | head -1').trim());
-// The test file has a throwaway key, so tell the browser to trust it here
-sh(`echo '_ --disable-fre --no-first-run --no-default-browser-check --disable-digital-asset-link-verification-for-url="https://salmaan730.github.io"' > /data/local/tmp/chrome-command-line`);
+// The app with the real key proves by itself that it belongs to the site. A test copy has a throwaway key, so there the proof is skipped.
+const real = existsSync('apk/workout.apk');
+console.log(real ? 'Testing the real app' : 'Testing a copy with a throwaway key');
+sh(`echo '_ --disable-fre --no-first-run --no-default-browser-check ${real ? '' : '--disable-digital-asset-link-verification-for-url="https://salmaan730.github.io"'}' > /data/local/tmp/chrome-command-line`);
 sh('chmod 644 /data/local/tmp/chrome-command-line'); sh('am set-debug-app --persistent com.android.chrome');
-adb('install', 'apk/debug.apk');
-sh(`pm set-app-links --package ${APP} 1 salmaan730.github.io`); // the real key gets this from the proof file
+adb('install', real ? 'apk/workout.apk' : 'apk/debug.apk');
+if (real) await until('the phone accepts the proof file', () => /salmaan730\.github\.io: verified/.test(sh(`pm get-app-links ${APP}`)), 90);
+else {
+  await until('the phone has checked the proof file', () => /salmaan730\.github\.io: (?!none)/.test(sh(`pm get-app-links ${APP}`)), 60);
+  sh(`pm set-app-links-allowed --user 0 --package ${APP} true`);
+  sh(`pm set-app-links-user-selection --user 0 --package ${APP} true salmaan730.github.io`);
+}
 sh(`monkey -p ${APP} -c android.intent.category.LAUNCHER 1`);
 await until('the page opens', () => page('document.readyState === "complete"'), 120);
 await sleep(8); shot('open');
