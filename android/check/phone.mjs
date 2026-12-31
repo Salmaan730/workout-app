@@ -63,8 +63,8 @@ function why() {
   console.log(sh(`pm get-app-links ${APP}`), sh(`dumpsys package ${APP} | grep -E "POST_NOTIF|versionCode"`));
   console.log(adb('logcat', '-d').split('\n').filter((l) => /TWA|TrustedWeb|cr_|chromium|NotificationPermission|GrantPermissions/i.test(l)).slice(-40).map((l) => l.slice(0, 240)).join('\n'));
 }
-// Say no until the phone stops asking
-for (let i = 0; i < 2; i++) {
+// Say no until the page knows it is blocked. That takes one or two times
+for (let i = 0; i < 2 && await page('Notification.permission') !== 'denied'; i++) {
   await page('void Notification.requestPermission()');
   let no;
   for (let t = 0; t < 12 && !no; t++) { await sleep(2); try { no = screen().find((n) => /text="Don\S{1,8}t allow"/i.test(n)); } catch { /* still moving */ } }
@@ -72,7 +72,7 @@ for (let i = 0; i < 2; i++) {
   if (!no) { console.log('Permission:', await page('Notification.permission')); why(); throw new Error('The phone did not ask'); }
   tap(no); await sleep(3);
 }
-console.log('After saying no twice:', await page('Notification.permission'));
+console.log('After saying no:', await page('Notification.permission'));
 if (await page('Notification.permission') !== 'denied') throw new Error('The page should know that notifications are blocked');
 
 const href = readFileSync('app.js', 'utf8').match(/intent:\/\/[^']+/)[0];
