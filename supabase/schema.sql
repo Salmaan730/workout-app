@@ -6,6 +6,9 @@ create table public.settings (
   workout_days integer[] not null default '{1,3,5}'::integer[],
   timezone text not null default 'Africa/Johannesburg'::text,
   remind_at time not null default '16:00',
+  remind_again time,
+  remind_rest boolean not null default false,
+  remind_from date,
   created_at timestamp with time zone not null default now(),
   constraint settings_pkey PRIMARY KEY (user_id),
   constraint settings_user_id_fkey FOREIGN KEY (user_id) REFERENCES auth.users(id) ON DELETE CASCADE,
@@ -354,6 +357,7 @@ create table public.push_devices (
   auth text not null,
   hello boolean not null default true,
   last_sent date,
+  last_again date,
   created_at timestamptz not null default now(),
   constraint push_devices_endpoint_check check (char_length(endpoint) <= 1000 and endpoint ~ '^https://(fcm\.googleapis\.com|([a-z0-9-]+\.)*push\.apple\.com|([a-z0-9-]+\.)*push\.services\.mozilla\.com|([a-z0-9-]+\.)*notify\.windows\.com)/'),
   constraint push_devices_keys_check check (char_length(p256dh) <= 200 and char_length(auth) <= 100)
@@ -367,27 +371,37 @@ grant select, delete on public.push_devices to service_role;
 create policy "own rows only" on public.push_devices for all to authenticated
   using ((select auth.uid()) = user_id) with check ((select auth.uid()) = user_id);
 
--- Phones that should get something now: a hello when just turned on, or today's reminder.
--- Only on a workout day, from the chosen time until two hours later, once, and not when today is already done, started or a rest day.
-create function public.due_reminders() returns setof public.push_devices
+-- What should go out now, at most one thing for each phone:
+--   hello    the reminder was just turned on, or a test was asked for
+--   workout  a workout day, from the chosen time until two hours later
+--   again    the second one, if the person wants it and has not trained yet
+--   rest     a kind word on rest days, if the person wants it
+-- Nothing goes out while paused, or when today is already done, started or a rest day.
+create function public.due_reminders() returns table (endpoint text, p256dh text, auth text, kind text, today date)
  language sql stable security definer set search_path to '' as $$
-  select d.* from public.push_devices d
+  select d.endpoint, d.p256dh, d.auth, k.kind, l.t::date from public.push_devices d
     left join public.settings s on s.user_id = d.user_id
     cross join lateral (select now() at time zone coalesce(s.timezone, 'UTC') as t) l
-   where d.hello or (extract(isodow from l.t)::int = any (s.workout_days)
-     and l.t >= l.t::date + s.remind_at and l.t < l.t::date + s.remind_at + interval '2 hours'
-     and d.last_sent is distinct from l.t::date
-     and not exists (select 1 from public.workouts w where w.user_id = d.user_id and w.workout_date = l.t::date and w.status in ('started', 'done', 'rest')))
+    cross join lateral (select extract(isodow from l.t)::int = any (s.workout_days) as training,
+      l.t >= l.t::date + s.remind_at and l.t < l.t::date + s.remind_at + interval '2 hours' and d.last_sent is distinct from l.t::date as first_time,
+      l.t >= l.t::date + s.remind_again and l.t < l.t::date + s.remind_again + interval '2 hours' and d.last_again is distinct from l.t::date as second_time) n
+    cross join lateral (select case when d.hello then 'hello'
+      when l.t::date < s.remind_from or exists (select 1 from public.workouts w where w.user_id = d.user_id and w.workout_date = l.t::date and w.status in ('started', 'done', 'rest')) then null
+      when n.training and n.second_time then 'again'
+      when n.training and n.first_time then 'workout'
+      when not n.training and s.remind_rest and n.first_time then 'rest' end as kind) k
+   where k.kind is not null
    limit 500;
 $$;
 
-create function public.take_reminders() returns table (endpoint text, p256dh text, auth text, hello boolean)
+create function public.take_reminders() returns table (endpoint text, p256dh text, auth text, kind text)
  language sql security definer set search_path to '' as $$
   with due as (select * from public.due_reminders()),
   mark as (update public.push_devices d set hello = false,
-      last_sent = case when due.hello then d.last_sent else (now() at time zone (select s.timezone from public.settings s where s.user_id = d.user_id))::date end
+      last_sent = case when due.kind = 'hello' then d.last_sent else due.today end,
+      last_again = case when due.kind = 'again' then due.today else d.last_again end
     from due where d.endpoint = due.endpoint returning d.endpoint)
-  select due.endpoint, due.p256dh, due.auth, due.hello from due join mark using (endpoint);
+  select due.endpoint, due.p256dh, due.auth, due.kind from due join mark using (endpoint);
 $$;
 
 -- The password between the database and the sender, and the sender's own keys, both kept in the vault

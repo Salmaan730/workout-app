@@ -1,4 +1,5 @@
 import { addDays, nextWorkoutDate, isoDay, todayIn } from './supabase/functions/plan/rules.js';
+import { nextReminder, secondTime } from './reminders.js';
 import { buildPlan } from './supabase/functions/plan/planner.js';
 import { buildGoal, dateAfter, dayProblems, goalDone, goalFinished, goalFits, goalNeedsUpdate, ownGoal, settingsProblems, sum } from './supabase/functions/plan/coach.js';
 import { enough, howTo, isReached, mostSets, movesTo, pathOf, placeOf, readiness, setCount, skillOf, startLevel, startMoves, unitOf } from './supabase/functions/plan/ladder.js';
@@ -411,28 +412,72 @@ async function stopReminders() {
   await db.from('push_devices').delete().eq('endpoint', sub.endpoint);
 }
 
+// Every choice shows all the time, so people can see what is possible before turning anything on.
+const timeIn = (timezone) => new Intl.DateTimeFormat('en-GB', { timeZone: timezone, hour: '2-digit', minute: '2-digit' }).format(new Date());
+const isOn = async () => {
+  const sub = await pushNow();
+  if (!sub || Notification.permission !== 'granted') return false;
+  return !navigator.onLine || (await db.from('push_devices').select('endpoint').eq('endpoint', sub.endpoint)).data?.length !== 0;
+};
 function reminders() {
   const place = h('div', { class: 'reminders' });
-  const draw = async () => {
-    if (!canPush()) {
-      const apple = /iphone|ipad/i.test(navigator.userAgent);
-      return place.replaceChildren(h('p', { class: 'quiet' }, apple ? 'On an iPhone, first tap Share, then Add to Home Screen. Open the app from there and come back here.' : 'This browser cannot show reminders. Open the app on your phone.'));
-    }
-    const sub = await pushNow();
-    const on = sub && Notification.permission === 'granted' && (!navigator.onLine || (await db.from('push_devices').select('endpoint').eq('endpoint', sub.endpoint)).data?.length !== 0);
-    if (!on) return place.replaceChildren(h('p', { class: 'quiet' }, 'Get a notification on your workout days. None on rest days, or when you already trained.'),
-      button('Turn on reminders', async () => { await startReminders(); await draw(); say('Reminders are on for this phone.'); }));
-    const time = h('input', { type: 'time', required: true, value: (store.settings.remind_at ?? '16:00').slice(0, 5), onchange: act(async () => {
-      if (!time.value) return;
-      if (!navigator.onLine) throw new Error('Changing the time needs internet.');
-      await ok(db.from('settings').update({ remind_at: time.value }).eq('user_id', store.user));
-      store.settings.remind_at = time.value;
-      keep();
-      say(`You get your reminder at ${time.value} on workout days.`);
-    }) });
-    place.replaceChildren(h('label', {}, 'Remind me on workout days at', time), button('Turn off reminders', async () => { await stopReminders(); await draw(); say('Reminders are off for this phone.'); }));
+  let on = false;
+  const save = async (values, words) => {
+    if (!navigator.onLine) throw new Error('Changing reminders needs internet.');
+    const next = { remind_at: '16:00', ...store.settings, ...values }; // an older copy on the phone has no time yet
+    if (next.remind_again && next.remind_again.slice(0, 5) <= next.remind_at.slice(0, 5)) throw new Error('The second reminder must be later than the first.');
+    await ok(db.from('settings').update(values).eq('user_id', store.user));
+    Object.assign(store.settings, values);
+    keep();
+    say(on ? words : `${words} Turn on reminders to get them.`);
   };
-  draw().catch((e) => console.error('Reminders:', e.message));
+  // Draws again after every change, so a change that failed jumps back
+  const change = (fn) => act(async (e) => { try { await fn(e); } finally { draw(); } });
+  const toggle = (text, checked, fn, more = {}) => {
+    const input = h('input', { type: 'checkbox', role: 'switch', checked, ...more });
+    input.addEventListener('change', change(() => fn(input.checked)));
+    return h('label', { class: 'toggle' }, h('span', {}, text), input);
+  };
+  const timeField = (text, value, fn) => {
+    const input = h('input', { type: 'time', required: true, value });
+    input.addEventListener('change', change(async () => { if (input.value) await fn(input.value); }));
+    return h('label', {}, text, input);
+  };
+
+  function draw() {
+    const s = { ...store.settings, remind_at: store.settings.remind_at ?? '16:00' };
+    const today = todayIn(s.timezone), at = s.remind_at.slice(0, 5), again = s.remind_again?.slice(0, 5);
+    const paused = s.remind_from > today;
+    const finished = store.workouts.some((w) => w.workout_date === today && ['started', 'done', 'rest'].includes(w.status));
+    const next = nextReminder(s, today, timeIn(s.timezone), finished);
+    const day = next && (next.date === today ? 'today' : next.date === addDays(today, 1) ? 'tomorrow' : niceDate(next.date));
+    const apple = /iphone|ipad/i.test(navigator.userAgent);
+    const status = !canPush() ? (apple ? 'On an iPhone, first tap Share, then Add to Home Screen. Open the app from there and come back here.' : 'This browser cannot show reminders. Open the app on your phone.')
+      : !on ? 'Off. You get no reminders on this phone.' : next ? `Next one: ${day} at ${next.time}.` : 'No workout days are chosen, so nothing comes.';
+    const pause = h('select', {}, [['', 'Not paused'], ...(paused ? [['now', `Paused until ${niceDate(s.remind_from)}`]] : []), ['1', 'Skip today'], ['7', 'Pause for a week'], ['14', 'Pause for two weeks']]
+      .map(([value, text]) => h('option', { value }, text)));
+    pause.value = paused ? 'now' : '';
+    pause.addEventListener('change', change(async () => {
+      if (pause.value === 'now') return;
+      const from = pause.value ? addDays(today, Number(pause.value)) : null;
+      await save({ remind_from: from }, from ? `Paused until ${niceDate(from)}.` : 'Not paused any more.');
+    }));
+    place.replaceChildren(
+      toggle('Reminders on this phone', on, async (want) => {
+        await (want ? startReminders() : stopReminders());
+        on = want;
+        say(want ? 'Reminders are on for this phone.' : 'Reminders are off for this phone.');
+      }, { disabled: !canPush() }),
+      h('p', { class: 'quiet' }, status),
+      timeField('Time', at, (v) => save({ remind_at: v }, `Your reminder comes at ${v}.`)),
+      toggle('Remind me again if I have not trained', !!again, (want) => save({ remind_again: want ? secondTime(at) : null }, want ? `A second one comes at ${secondTime(at)}.` : 'Only one reminder a day.')),
+      again ? timeField('Second time', again, (v) => save({ remind_again: v }, `The second one comes at ${v}.`)) : '',
+      toggle('A message on rest days too', !!s.remind_rest, (want) => save({ remind_rest: want }, want ? 'You also get a message on rest days.' : 'Nothing comes on rest days.')),
+      h('label', {}, 'Take a break from reminders', pause),
+      on ? button('Send a test now', async () => { await startReminders(); say('Sent. It should arrive within a minute.'); }) : '');
+  }
+  draw();
+  isOn().then((yes) => { on = yes; draw(); }).catch((e) => console.error('Reminders:', e.message));
   return place;
 }
 

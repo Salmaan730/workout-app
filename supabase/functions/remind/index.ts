@@ -4,8 +4,10 @@ import { createClient } from 'npm:@supabase/supabase-js@2.121.0'
 
 const HOME = 'https://salmaan730.github.io/workout-app/'
 const TEXT = {
-  hello: { title: 'Reminders are on', body: 'You will get one on your workout days.' },
+  hello: { title: 'Reminders are on', body: 'This is how they look on your phone.' },
   workout: { title: 'Workout day', body: 'Your workout is ready. How is your energy today?' },
+  again: { title: 'Still time to train', body: 'A light workout counts too. No energy left? Then rest.' },
+  rest: { title: 'Rest day', body: 'Nothing to do today. Your muscles grow while you rest.' },
 }
 
 Deno.serve(async (req) => {
@@ -19,10 +21,10 @@ Deno.serve(async (req) => {
   const { data: due, error: failed } = await db.rpc('take_reminders')
   if (failed) return Response.json({ error: failed.message }, { status: 500 })
 
-  const results = await Promise.all((due ?? []).map(async (d: { endpoint: string; p256dh: string; auth: string; hello: boolean }) => {
+  const results = await Promise.all((due ?? []).map(async (d: { endpoint: string; p256dh: string; auth: string; kind: keyof typeof TEXT }) => {
     try {
       const { statusCode } = await webpush.sendNotification({ endpoint: d.endpoint, keys: { p256dh: d.p256dh, auth: d.auth } },
-        JSON.stringify(d.hello ? TEXT.hello : TEXT.workout),
+        JSON.stringify(TEXT[d.kind]),
         { vapidDetails: { subject: HOME, publicKey: keys.publicKey, privateKey: keys.privateKey }, TTL: 7200, urgency: 'high', timeout: 8000 })
       return statusCode
     } catch (e) {

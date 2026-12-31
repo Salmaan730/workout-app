@@ -7,6 +7,7 @@ A small personal workout app. Plain HTML, CSS and JavaScript on GitHub Pages, da
 - `supabase/functions/plan/planner.js`: builds and saves the daily plan
 - `supabase/functions/plan/coach.js`: the six month goal and the advice on settings
 - `supabase/functions/plan/index.ts`: the Edge Function, signed in users only
+- `reminders.js`: tells the person when the next reminder comes
 - `supabase/functions/remind/index.ts`: sends the reminders, called by the database every 5 minutes when one is due
 - `supabase/schema.sql`: the database, with Row Level Security on every table
 - `privacy.html`: the privacy policy, also linked from the app

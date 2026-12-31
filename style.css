@@ -1323,3 +1323,56 @@ input.level::-webkit-slider-runnable-track { background: var(--grey-300); }
 input.level::-moz-range-track { background: var(--grey-300); }
 
 .reminders { margin-bottom: 28px; }
+.reminders .toggle + .quiet { margin: 0 0 18px; }
+
+.toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 48px;
+  margin-bottom: 8px;
+  cursor: pointer;
+}
+
+.toggle input {
+  flex: none;
+  appearance: none;
+  width: 52px;
+  height: 30px;
+  min-height: 30px;
+  margin: 0;
+  padding: 3px;
+  border: 0;
+  border-radius: 15px;
+  background: var(--grey-300);
+  cursor: pointer;
+}
+
+.toggle input::before {
+  content: '';
+  display: block;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--white);
+  transition: transform var(--transition);
+}
+
+.toggle input:checked { background: var(--black); }
+.toggle input:checked::before { transform: translateX(22px); }
+.toggle input:disabled { opacity: 0.45; }
+
+select {
+  width: 100%;
+  min-height: 52px;
+  margin-top: 7px;
+  padding: 0 14px;
+  border: 1px solid var(--grey-300);
+  border-radius: 10px;
+  background: var(--grey-100);
+  color: inherit;
+  font: inherit;
+  font-size: 16px;
+  font-weight: 500;
+}
