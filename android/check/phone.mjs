@@ -19,8 +19,17 @@ async function until(what, fn, seconds = 60) {
   console.log('Log:\n' + adb('logcat', '-d').split('\n').filter((l) => /salmaan730|TWALauncher|TrustedWeb|ActivityTaskManager: (START|Force)/i.test(l)).slice(-50).join('\n'));
   throw new Error(`Never happened: ${what}`);
 }
-function screen() { sh('rm -f /sdcard/ui.xml'); sh('uiautomator dump /sdcard/ui.xml'); return sh('cat /sdcard/ui.xml').match(/<node [^>]*>/g) ?? []; }
 const tap = (node) => { const [a, b, c, d] = node.match(/bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/).slice(1).map(Number); sh(`input tap ${(a + c) >> 1} ${(b + d) >> 1}`); };
+function screen() {
+  for (;;) {
+    sh('rm -f /sdcard/ui.xml'); sh('uiautomator dump /sdcard/ui.xml');
+    const nodes = sh('cat /sdcard/ui.xml').match(/<node [^>]*>/g) ?? [];
+    // A slow pretend phone complains about other apps. Close that and look again
+    const wait = nodes.some((n) => /responding"/.test(n)) && nodes.find((n) => /text="Wait"/.test(n));
+    if (!wait) return nodes;
+    tap(wait);
+  }
+}
 const front = () => sh('dumpsys activity activities | grep -E "topResumedActivity|ResumedActivity" | head -1').trim();
 
 // Runs code in the page the app shows
@@ -79,12 +88,20 @@ if (await page('Notification.permission') !== 'denied') throw new Error('The pag
 const href = readFileSync('app.js', 'utf8').match(/intent:\/\/[^']+/)[0];
 await page(`{ const a = document.createElement('a'); a.href = ${JSON.stringify(href)}; document.body.append(a); a.click(); }`);
 await until('the phone settings open', () => /com\.android\.settings.*AppNotificationSettings/.test(front()), 30);
-const nodes = await until('the settings of Workout show', () => { const n = screen(); return n.some((x) => /text="[^"]*Workout/.test(x)) && n; }, 25);
+await until('the settings of Workout show', () => { const n = screen(); return n.some((x) => /text="[^"]*Workout/.test(x)) && n; }, 25);
 shot('settings');
 console.log('Button opened the settings page of Workout');
-const off = nodes.find((n) => /checkable="true"/.test(n) && /checked="false"/.test(n)) ?? nodes.find((n) => /text="(All|Allow)[^"]*notifications"/.test(n));
-if (!off) throw new Error('No switch on that page');
-tap(off); await sleep(2); shot('switched-on');
+const allowed = () => /POST_NOTIFICATIONS: granted=true/.test(sh(`dumpsys package ${APP} | grep POST_NOTIFICATIONS`));
+await until('notifications are switched on', async () => {
+  if (allowed()) return true;
+  const nodes = screen();
+  const off = nodes.find((n) => /text="(All|Allow|Use)[^"]*notifications"/.test(n)) ?? nodes.find((n) => /checkable="true"/.test(n) && /checked="false"/.test(n));
+  if (off) tap(off); else console.log('No switch yet:', words());
+  await sleep(3);
+  return allowed();
+}, 8);
+shot('switched-on');
+console.log('Switched on in the settings');
 sh('input keyevent BACK');
 await until('the page may send notifications', async () => (await page('Notification.permission')) === 'granted', 40);
 await sleep(5); await until('the page is open again', () => page('document.readyState === "complete" && Notification.permission === "granted"')); shot('back');
